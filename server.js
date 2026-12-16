@@ -397,6 +397,12 @@ const server = http.createServer(async (req, res) => {
       });
       if (p === '/api/test' && req.method === 'POST') return send(res, 200, connectionStatus());
       if (p === '/api/stats') return send(res, 200, { now: Date.now(), tz: tzName(), rings: store.rings, stats: Object.fromEntries([...available()].map(id => { const v = metricStats(id); return [id, { today: v.sum, n: v.n, hours: v.hours, latest: v.latest, goal: v.goal, avg24h: v.avg, min24h: v.min, max24h: v.max }]; })) });
+      if (p === '/api/clear' && req.method === 'POST') {   // wipe stored readings (e.g. the app's test samples); overlays and the webhook address stay
+        for (const k of Object.keys(store.metrics)) delete store.metrics[k];
+        for (const d of Object.keys(store.rings)) delete store.rings[d];
+        store.raw.length = 0; statCache.clear(); persist();
+        return send(res, 200, { ok: true });
+      }
       if (p === '/api/payloads') return send(res, 200, { payloads: store.raw });
       if (p === '/api/metrics') return send(res, 200, { metrics: catalog(), guesses: Object.fromEntries(LIB.map(l => [l.key, firstAvailable(l)])) });
       if (p === '/api/sources' && req.method === 'POST') {

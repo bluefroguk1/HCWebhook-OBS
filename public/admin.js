@@ -64,7 +64,8 @@
       ${rec.map(r => { const n = Object.values(r.kinds || {}).reduce((x, y) => x + y, 0), list = Object.entries(r.kinds || {}).sort((x, y) => y[1] - x[1]);
         return `<details class="sync" data-t="${r.t}" ${S.openSync && S.openSync.has(String(r.t)) ? 'open' : ''}><summary>${esc(new Date(r.t).toLocaleTimeString())} <span class="dim">· ${n.toLocaleString()} reading${n === 1 ? '' : 's'} · ${list.length} type${list.length === 1 ? '' : 's'}</span></summary>
           <div class="synclist">${list.map(([k, c]) => `<div><span>${esc(friendly(k))}</span><span class="dim">${c.toLocaleString()}</span></div>`).join('') || '<div class="dim">Nothing readable</div>'}</div></details>`; }).join('')}
-      <div class="small mt"><a href="/api/payloads" target="_blank" style="color:inherit">Show last raw payload</a></div><div class="mt"></div>`;
+      <div class="small mt"><a href="/api/payloads" target="_blank" style="color:inherit">Show last raw payload</a></div>
+      <div class="small mt"><a href="#" data-a="clearreadings" style="color:inherit">${S.clearAsk ? 'Click again to delete all stored readings' : 'Clear stored readings'}</a><div class="dim" style="margin-top:2px">Removes data the app has sent (such as its test samples). Overlays are kept.</div></div><div class="mt"></div>`;
     el.querySelectorAll('details.sync').forEach(d => d.addEventListener('toggle', () => { S.openSync = S.openSync || new Set(); d.open ? S.openSync.add(d.dataset.t) : S.openSync.delete(d.dataset.t); }));
   }
   function renderStatus() {
@@ -277,6 +278,7 @@
       else if (a === 'rm') { s.modules.splice(+x, 1); changed(true); }
       else if (a === 'mv') { const i = +x, j = i + +y; if (j >= 0 && j < s.modules.length) { [s.modules[i], s.modules[j]] = [s.modules[j], s.modules[i]]; changed(true); } }
       else if (a === 'copy') { const u = document.getElementById('u'); u.select(); try { await navigator.clipboard.writeText(u.value); } catch { document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1200); }
+      else if (a === 'clearreadings') { e.preventDefault(); if (!S.clearAsk) { S.clearAsk = true; renderHook(); setTimeout(() => { S.clearAsk = false; renderHook(); }, 5000); } else { S.clearAsk = false; await api('/clear', 'POST'); await refreshStatus(); renderHook(); } }
       else if (a === 'togglehook') { S.hookOpen = !S.hookOpen; renderHook(); }
       else if (a === 'copyhook') { const t = document.getElementById('hookurl').textContent; try { await navigator.clipboard.writeText(t); } catch { const r = document.createRange(); r.selectNodeContents(document.getElementById('hookurl')); const q = getSelection(); q.removeAllRanges(); q.addRange(r); document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1500); }
       else if (a === 'dup') { const n = await api(`/sources/${s.id}/duplicate`, 'POST'); S.st.sources.push(n); S.sel = n.id; render(); }
