@@ -22,11 +22,11 @@ docker compose up -d
 
 Or paste `docker-compose.yml` into a Docker manager such as Arcane.
 
-Open `http://<this-machine>:8090`. The **Webhook** panel on the left shows the address to give the phone app.
+Open `http://<this-machine>:8091`. The **Webhook** panel on the left shows the address to give the phone app.
 
 ## Connect the phone
 
-1. In the HC Webhook app, add a webhook URL and paste the address from the Webhook panel, for example `http://192.168.1.50:8090/hook/<secret>`.
+1. In the HC Webhook app, add a webhook URL and paste the address from the Webhook panel, for example `http://192.168.1.50:8091/hook/<secret>`.
 2. Use the machine's IP address if the phone cannot resolve its name (`pie5.local` often does not resolve on Android). The phone must be able to reach this machine: same Wi-Fi, or a VPN such as Tailscale when you are away.
 3. Run a sync in the app. The status dot turns green and the panel lists what arrived.
 
@@ -35,7 +35,7 @@ Authentication: the secret in the address is enough. If you prefer headers, the 
 Test it from a computer:
 
 ```bash
-node dev/send-sample.js http://localhost:8090/hook/<secret> 6400
+node dev/send-sample.js http://localhost:8091/hook/<secret> 6400
 ```
 
 ## What the app sends
@@ -74,7 +74,7 @@ Data arrives when the phone syncs. On Android the app runs on a schedule (15 min
 | --- | --- | --- |
 | `HOOK_TOKEN` | generated | Secret in the webhook address. 8 to 64 letters, digits, `-` or `_`. |
 | `STUDIO_PASSWORD` | none | Require a password for the web UI. Empty means no sign-in. |
-| `STUDIO_PORT` | `8090` | Host port for the web UI, webhook and overlay URLs. |
+| `STUDIO_PORT` | `8091` | Host port for the web UI, webhook and overlay URLs. |
 | `TZ` | `Europe/London` | Decides when "today" starts. |
 | `STUDIO_VERSION` | `latest` | Image tag to run. |
 
@@ -91,9 +91,9 @@ Data (overlays, received readings and the generated secret) lives in the `studio
 
 ```bash
 # run the server with a throwaway data folder
-DATA_DIR=./data PORT=8090 TZ=Europe/London node server.js
+DATA_DIR=./data PORT=8091 TZ=Europe/London node server.js
 # in another terminal, post fake readings (use the address shown in the web page)
-node dev/send-sample.js http://localhost:8090/hook/<secret> 6400
+node dev/send-sample.js http://localhost:8091/hook/<secret> 6400
 # tests
 node --test
 ```

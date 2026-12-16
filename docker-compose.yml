@@ -4,7 +4,7 @@
 #     docker compose up -d
 # or paste it into a Docker manager such as Arcane. No clone or build needed.
 #
-# Then open http://<this-machine>:8090, copy the webhook address from the left-hand panel
+# Then open http://<this-machine>:8091, copy the webhook address from the left-hand panel
 # and add it as a webhook URL in the HC Webhook app.
 services:
   studio:
@@ -18,7 +18,7 @@ services:
     volumes:
       - studio_data:/data
     ports:
-      - "${STUDIO_PORT:-8090}:8090"
+      - "${STUDIO_PORT:-8091}:8090"
 
 volumes:
   studio_data:
