@@ -102,7 +102,7 @@ test('the webhook checks its token, accepts three ways of sending it, and reject
   assert.equal((await post('/hook', { Authorization: 'Bearer ' + tok })).status, 200);
   assert.equal((await post('/hook', { 'X-API-Key': tok })).status, 200);
   assert.equal((await post('/hook/' + tok, {}, 'not json')).status, 400);
-  const ok = await (await post('/hook/' + tok)).json();
+  const ok = await (await post('/hook/' + tok, {}, body.replace('42', '43'))).json();   // a different body: an identical one would count as a repeat
   assert.deepEqual(ok.stored, { steps: 1 });
   assert.equal(store.last.kinds.steps, 1);
   await new Promise(r => server.close(r));
@@ -150,4 +150,28 @@ test('a kind the app has sent stays available after its readings are cleared, sh
   statCache.clear();
   const v = metricStats('steps');
   assert.equal(v.error, undefined); assert.equal(v.sum, 0);
+});
+
+test('iOS sends only what is new in a day bucket, so repeats add up; other platforms replace', () => {
+  reset();
+  const day = [startOfDay('Europe/London').getTime(), startOfDay('Europe/London').getTime() + 864e5], b = n => ({ count: n, start_time: iso(day[0]), end_time: iso(day[1]) });
+  ingest({ platform: 'ios', steps: [b(234)] }); ingest({ platform: 'ios', steps: [b(186)] }); ingest({ platform: 'ios', steps: [b(59)] });
+  statCache.clear(); assert.equal(metricStats('steps').sum, 479);
+  reset();
+  ingest({ platform: 'android', steps: [b(100)] }); ingest({ platform: 'android', steps: [b(150)] });
+  statCache.clear(); assert.equal(metricStats('steps').sum, 150);
+});
+
+test('the same delivery sent twice is counted once, and a total can be corrected', async () => {
+  reset();
+  await new Promise(r => server.listen(0, r));
+  const base = 'http://127.0.0.1:' + server.address().port, tok = hookToken(), d0 = startOfDay('Europe/London').getTime();
+  const body = JSON.stringify({ platform: 'ios', steps: [{ count: 100, start_time: iso(d0), end_time: iso(d0 + 864e5) }] });
+  const post = () => fetch(base + '/hook/' + tok, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).then(r => r.json());
+  await post(); const again = await post();
+  assert.equal(again.duplicate, true);
+  statCache.clear(); assert.equal(metricStats('steps').sum, 100);
+  const fix = await fetch(base + '/api/adjust', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: 'studio=' + makeSession() }, body: JSON.stringify({ kind: 'steps', add: 25 }) }).then(r => r.json());
+  assert.equal(fix.total, 125);
+  await new Promise(r => server.close(r));
 });

@@ -58,9 +58,11 @@ Types with no data in the sync window are left out. Other types the app supports
 
 ### How totals are worked out
 
+* **iOS sends only what is new.** For steps, distance and calories the iOS app sends the amount since its last sync, packed into a whole-day bucket. The same bucket arriving again is therefore added to the day's running total rather than replacing it. (Android and other platforms replace.) An identical delivery sent twice, such as a retry, is counted once.
+* **Correcting a total:** if the running total is off (for example after clearing readings), post `{"kind":"steps","add":420}` to `/api/adjust` from the signed-in web page's address.
+
 * Only readings that fall on today (in `TZ`) count towards "today" figures.
-* A reading is stored by the interval it covers, so if the app resends the same interval with a new number it replaces the old one.
-* If the app sends a whole-day reading and also smaller readings inside it, they are not added together; the larger picture wins.
+* Otherwise a reading is stored by the interval it covers, so a resent interval replaces the old one. When readings overlap, the most recently received wins and the overlapped ones are dropped.
 * **Rings:** the iOS app sends an `activity_rings` block with the Watch's own Move, Exercise and Stand totals and goals. The rings use those directly, and the goals follow what you set on the Watch (untick **Use goals from Health data when sent** to use your own). Without that block, Move falls back to active calories, Exercise to time in logged workouts (Health Connect has no exercise ring) and Stand to hours that contain steps.
 * **Sleep** (iOS): one entry per night with stages; time asleep is everything except the awake stages, counted on the day the night ends.
 

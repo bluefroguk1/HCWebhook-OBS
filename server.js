@@ -68,6 +68,7 @@ delete store.metrics.activity_rings;      // an older version stored the ring bl
 let saveT = null;
 const persist = () => { if (saveT) return; saveT = setTimeout(() => { saveT = null; try { writeJSON(STORE_FILE, store); } catch (e) { console.error('Could not save readings:', e.message); } }, 2000); };
 
+const INCREMENTAL = new Set(['steps', 'distance', 'active_calories', 'total_calories', 'flights_climbed']);
 const TIME_FIELDS = new Set(['time', 'timestamp', 'start_time', 'end_time', 'start', 'end', 'date', 'datetime']);
 const VALUE_FIELD = { steps: 'count', heart_rate: 'bpm', resting_heart_rate: 'bpm', active_calories: 'kcal', total_calories: 'kcal', distance: 'meters', exercise_sessions: 'duration_seconds' };
 const VALUE_GUESS = ['count', 'bpm', 'kcal', 'meters', 'kg', 'value', 'percentage', 'percent', 'duration_seconds', 'duration_minutes'];
@@ -114,7 +115,13 @@ function ingest(payload, meta = {}) {
         continue;
       }
       const m = store.metrics[kind] = store.metrics[kind] || { recs: {} };
-      for (const it of arr) { const r = readItem(kind, it); if (!r) continue; r.t = now; m.recs[r.s + '|' + r.e] = r; kinds[kind] = (kinds[kind] || 0) + 1; }
+      for (const it of arr) {
+        const r = readItem(kind, it); if (!r) continue; r.t = now;
+        // The iOS app sends only what is new since its last sync, grouped into a whole-day bucket, so the same
+        // bucket arriving again is an extra amount to add, not a new day total.
+        const old = m.recs[r.s + '|' + r.e];
+        if (old && p.platform === 'ios' && INCREMENTAL.has(kind) && r.e - r.s >= 20 * 36e5) r.v += old.v;
+        m.recs[r.s + '|' + r.e] = r; kinds[kind] = (kinds[kind] || 0) + 1; }
       const keys = Object.keys(m.recs);
       if (keys.length > MAX_RECS) { keys.sort((a, b) => m.recs[a].e - m.recs[b].e).slice(0, keys.length - MAX_RECS).forEach(k => delete m.recs[k]); }
     }
@@ -363,6 +370,10 @@ const server = http.createServer(async (req, res) => {
       const raw = await rawBody(req, 8e6); let payload;
       try { payload = JSON.parse(raw || 'null'); } catch { return send(res, 400, { error: 'Body is not JSON' }); }
       if (!payload || typeof payload !== 'object') return send(res, 400, { error: 'Expected a JSON object' });
+      const sig = crypto.createHash('sha1').update(raw).digest('hex');   // a resent identical delivery (a retry) must not be counted twice
+      store.hashes = store.hashes || [];
+      if (store.hashes.includes(sig)) return send(res, 200, { ok: true, duplicate: true });
+      store.hashes.unshift(sig); store.hashes.length = Math.min(store.hashes.length, 60);
       const kinds = ingest(payload, { ip, raw: raw.length > 20000 ? raw.slice(0, 20000) + ' …' : raw });
       return send(res, 200, { ok: true, stored: kinds });
     }
@@ -406,6 +417,14 @@ const server = http.createServer(async (req, res) => {
         for (const d of Object.keys(store.rings)) delete store.rings[d];
         store.raw.length = 0; statCache.clear(); persist();
         return send(res, 200, { ok: true });
+      }
+      if (p === '/api/adjust' && req.method === 'POST') {   // correct today's running total, e.g. {"kind":"steps","add":420}
+        const b = await body(req), m = store.metrics[b.kind], add = num(b.add);
+        const today = dayIn(Date.now(), tzName());
+        const rec = m && Object.values(m.recs).find(r => dayIn((r.s + r.e) / 2, tzName()) === today && r.e - r.s >= 20 * 36e5);
+        if (!rec || add == null) return send(res, 400, { error: 'No whole-day total for that kind today, or no number given' });
+        rec.v += add; statCache.clear(); persist();
+        return send(res, 200, { ok: true, total: rec.v });
       }
       if (p === '/api/payloads') return send(res, 200, { payloads: store.raw });
       if (p === '/api/metrics') return send(res, 200, { metrics: catalog(), guesses: Object.fromEntries(LIB.map(l => [l.key, firstAvailable(l)])) });
