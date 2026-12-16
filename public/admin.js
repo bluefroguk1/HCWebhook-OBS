@@ -58,7 +58,8 @@
     if (!show) { el.innerHTML = ''; return; }
     const url = location.origin + S.st.hook.path, rec = (t && t.recent) || [];
     el.innerHTML = `<h2 style="margin:0 0 8px">Webhook</h2><div class="dim small">In the HC Webhook app, add this as a webhook URL</div>
-      <div class="urlbox mt"><input type="text" readonly value="${esc(url)}" id="hookurl"><button class="small" data-a="copyhook">Copy</button></div>
+      <div class="mt" id="hookurl" style="font-family:ui-monospace,monospace;font-size:12px;word-break:break-all;user-select:all;padding:8px 10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px">${esc(url)}</div>
+      <button class="small mt" data-a="copyhook">Copy</button>
       <div class="dim small mt">${rec.length ? 'Recent syncs' : 'No sync received yet.'}</div>
       ${rec.map(r => `<div class="small" style="margin-top:4px">${esc(new Date(r.t).toLocaleTimeString())} · ${esc(Object.entries(r.kinds || {}).map(([k, n]) => `${friendly(k)} ${n}`).join(', ') || 'nothing readable')}</div>`).join('')}
       <div class="small mt"><a href="/api/payloads" target="_blank" style="color:inherit">Show last raw payload</a></div><div class="mt"></div>`;
@@ -274,7 +275,7 @@
       else if (a === 'mv') { const i = +x, j = i + +y; if (j >= 0 && j < s.modules.length) { [s.modules[i], s.modules[j]] = [s.modules[j], s.modules[i]]; changed(true); } }
       else if (a === 'copy') { const u = document.getElementById('u'); u.select(); try { await navigator.clipboard.writeText(u.value); } catch { document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1200); }
       else if (a === 'togglehook') { S.hookOpen = !S.hookOpen; renderHook(); }
-      else if (a === 'copyhook') { const u = document.getElementById('hookurl'); u.select(); try { await navigator.clipboard.writeText(u.value); } catch { document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1500); }
+      else if (a === 'copyhook') { const t = document.getElementById('hookurl').textContent; try { await navigator.clipboard.writeText(t); } catch { const r = document.createRange(); r.selectNodeContents(document.getElementById('hookurl')); const q = getSelection(); q.removeAllRanges(); q.addRange(r); document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1500); }
       else if (a === 'dup') { const n = await api(`/sources/${s.id}/duplicate`, 'POST'); S.st.sources.push(n); S.sel = n.id; render(); }
       else if (a === 'regen') { if (confirm('Regenerate this link? The old URL stops working and OBS must be updated.')) { const n = await api(`/sources/${s.id}/regenerate`, 'POST'); s.token = n.token; render(); } }
       else if (a === 'del') { if (confirm(`Delete "${s.name}"? OBS browser sources using its URL will go blank.`)) { await api('/sources/' + s.id, 'DELETE'); S.st.sources = S.st.sources.filter(q => q.id !== s.id); S.sel = S.st.sources[0] && S.st.sources[0].id; render(); } }
