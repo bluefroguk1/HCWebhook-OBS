@@ -175,3 +175,13 @@ test('the same delivery sent twice is counted once, and a total can be corrected
   assert.equal(fix.total, 125);
   await new Promise(r => server.close(r));
 });
+
+test('a full re-sync (several day buckets) replaces totals instead of adding to them', () => {
+  reset();
+  const d0 = startOfDay('Europe/London').getTime(), b = (n, k) => ({ count: n, start_time: iso(d0 + k * 864e5), end_time: iso(d0 + (k + 1) * 864e5) });
+  ingest({ platform: 'ios', steps: [b(59, 0)] });
+  ingest({ platform: 'ios', steps: [b(4473, -1), b(479, 0)] });   // full re-sync
+  statCache.clear(); assert.equal(metricStats('steps').sum, 479);
+  ingest({ platform: 'ios', steps: [b(30, 0)] });                  // then a normal increment
+  statCache.clear(); assert.equal(metricStats('steps').sum, 509);
+});

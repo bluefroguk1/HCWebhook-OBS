@@ -115,12 +115,15 @@ function ingest(payload, meta = {}) {
         continue;
       }
       const m = store.metrics[kind] = store.metrics[kind] || { recs: {} };
+      const dayBuckets = arr.filter(x => x && ms(x.end_time) - ms(x.start_time) >= 20 * 36e5).length;
       for (const it of arr) {
         const r = readItem(kind, it); if (!r) continue; r.t = now;
         // The iOS app sends only what is new since its last sync, grouped into a whole-day bucket, so the same
         // bucket arriving again is an extra amount to add, not a new day total.
+        // A delivery with several day buckets is a full re-sync (the app looks back a few days), so its numbers are
+        // complete day totals and replace what is stored; a single bucket is just the new amount.
         const old = m.recs[r.s + '|' + r.e];
-        if (old && p.platform === 'ios' && INCREMENTAL.has(kind) && r.e - r.s >= 20 * 36e5) r.v += old.v;
+        if (old && p.platform === 'ios' && INCREMENTAL.has(kind) && r.e - r.s >= 20 * 36e5 && dayBuckets < 2) r.v += old.v;
         m.recs[r.s + '|' + r.e] = r; kinds[kind] = (kinds[kind] || 0) + 1; }
       const keys = Object.keys(m.recs);
       if (keys.length > MAX_RECS) { keys.sort((a, b) => m.recs[a].e - m.recs[b].e).slice(0, keys.length - MAX_RECS).forEach(k => delete m.recs[k]); }

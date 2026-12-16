@@ -58,7 +58,7 @@ Types with no data in the sync window are left out. Other types the app supports
 
 ### How totals are worked out
 
-* **iOS sends only what is new.** For steps, distance and calories the iOS app sends the amount since its last sync, packed into a whole-day bucket. The same bucket arriving again is therefore added to the day's running total rather than replacing it. (Android and other platforms replace.) An identical delivery sent twice, such as a retry, is counted once.
+* **iOS sends only what is new, except on a full re-sync.** For steps, distance and calories the iOS app sends the amount since its last sync, packed into a whole-day bucket. The same bucket arriving again is therefore added to the day's running total rather than replacing it. A delivery that contains several day buckets is a full re-sync (complete totals), so it replaces instead. (Android and other platforms replace.) An identical delivery sent twice, such as a retry, is counted once.
 * **Correcting a total:** if the running total is off (for example after clearing readings), post `{"kind":"steps","add":420}` to `/api/adjust` from the signed-in web page's address.
 
 * Only readings that fall on today (in `TZ`) count towards "today" figures.
