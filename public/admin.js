@@ -117,9 +117,11 @@
     if (curV && !ms.some(m => m.id === curV)) ms.push({ id: curV });
     const names = ms.map(m => ({ id: m.id, f: friendly(m.id) })), dup = {};
     names.forEach(n => { dup[n.f] = (dup[n.f] || 0) + 1; });
-    const opts = [['', auto ? `Automatic (${friendly(auto)})` : 'Automatic']];
+    const opts = [];
     names.sort((a, b) => a.f.localeCompare(b.f)).forEach(n => opts.push([n.id, dup[n.f] > 1 ? `${n.f} (${n.id.split('.')[0]})` : n.f]));
-    return fSel(label, p, opts);
+    const sel = curV || auto || '';
+    if (!sel) { const l = (S.st.lib || []).find(q => q.key === guess); opts.unshift(['', l ? `${l.label} (no data yet)` : 'No data received yet']); }   // an unset source still shows (and uses) the one picked for it automatically
+    return `<label class="f"><span>${label}</span><select data-p="${p}" data-t="s">${opts.map(([v, n]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`;
   }
 
   // Card colour; a fully transparent card is the Transparency slider at 100%.
