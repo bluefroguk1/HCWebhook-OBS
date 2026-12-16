@@ -8,7 +8,7 @@ process.env.TZ = 'Europe/London';
 const { startOfDay, totalOf, makeSession, loggedIn, clean, validOverlay, metricStats, statCache, ingest, store, readItem, server, hookToken } = require('../server.js');
 
 const iso = ms => new Date(ms).toISOString();
-const reset = () => { for (const k of Object.keys(store.metrics)) delete store.metrics[k]; store.last = null; statCache.clear(); };
+const reset = () => { for (const k of Object.keys(store.metrics)) delete store.metrics[k]; for (const d of Object.keys(store.rings)) delete store.rings[d]; store.last = null; statCache.clear(); };
 
 test('startOfDay is local midnight, also on a clock-change day', () => {
   assert.equal(startOfDay('Europe/London', new Date('2026-03-29T12:00:00Z')).toISOString(), '2026-03-29T00:00:00.000Z');
@@ -104,4 +104,29 @@ test('the webhook checks its token, accepts three ways of sending it, and reject
   assert.deepEqual(ok.stored, { steps: 1 });
   assert.equal(store.last.kinds.steps, 1);
   await new Promise(r => server.close(r));
+});
+
+test('iOS payload: ring totals and goals come straight from activity_rings', () => {
+  reset(); for (const d of Object.keys(store.rings)) delete store.rings[d];
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
+  ingest({ platform: 'ios', activity_rings: [{ date: day, exercise_goal_minutes: 30, exercise_minutes: 12, move_goal_kilocalories: 450, move_kilocalories: 80.28, stand_goal_hours: 12, stand_hours: 2 }] });
+  statCache.clear();
+  const mv = metricStats('ring_move'), ex = metricStats('ring_exercise'), st = metricStats('ring_stand');
+  assert.equal(mv.sum, 80.28); assert.equal(mv.goal, 450);
+  assert.equal(ex.sum, 12); assert.equal(ex.goal, 30);
+  assert.equal(st.hours, 2); assert.equal(st.goal, 12);
+  assert.equal(store.metrics.activity_rings, undefined);   // not mistaken for a metric of its own
+});
+
+test('iOS payload: sleep sessions count time asleep, and a ring day with no entry is a zero that keeps the goal', () => {
+  reset();
+  const now = Date.now();
+  ingest({ sleep: [{ duration_seconds: 22682, session_end_time: iso(now - 3600000), stages: [{ stage: 'LIGHT', duration_seconds: 20000 }, { stage: 'AWAKE', duration_seconds: 682 }] }] });
+  statCache.clear();
+  assert.equal(Math.round(metricStats('sleep').latest.value), 367);   // (22682 - 682) s in minutes
+  const yesterday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date(now - 864e5));
+  ingest({ activity_rings: [{ date: yesterday, move_kilocalories: 500, move_goal_kilocalories: 450 }] });
+  statCache.clear();
+  const mv = metricStats('ring_move');
+  assert.equal(mv.sum, 0); assert.equal(mv.goal, 450);
 });

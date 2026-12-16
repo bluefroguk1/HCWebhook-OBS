@@ -61,8 +61,8 @@ Types with no data in the sync window are left out. Other types the app supports
 * Only readings that fall on today (in `TZ`) count towards "today" figures.
 * A reading is stored by the interval it covers, so if the app resends the same interval with a new number it replaces the old one.
 * If the app sends a whole-day reading and also smaller readings inside it, they are not added together; the larger picture wins.
-* **Move** is active calories. **Exercise** is the time spent in logged workouts (Health Connect has no Apple-style exercise ring). **Active** (the third ring) counts hours that contain steps, which only works when the app sends hourly or finer step readings, not one total for the day.
-* Ring goals are yours to set in the editor.
+* **Rings:** the iOS app sends an `activity_rings` block with the Watch's own Move, Exercise and Stand totals and goals. The rings use those directly, and the goals follow what you set on the Watch (untick **Use goals from Health data when sent** to use your own). Without that block, Move falls back to active calories, Exercise to time in logged workouts (Health Connect has no exercise ring) and Stand to hours that contain steps.
+* **Sleep** (iOS): one entry per night with stages; time asleep is everything except the awake stages, counted on the day the night ends.
 
 ## Real-time expectations
 

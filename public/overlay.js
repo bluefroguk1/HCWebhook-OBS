@@ -297,7 +297,7 @@
   function update() {
     if (!cfg || !data) return;
     for (const rm of rings) {
-      for (const it of rm.items) { it.val = valueOf(it.cfg); }
+      for (const it of rm.items) { it.val = valueOf(it.cfg); const st = statOf(it.cfg); if (st && st.goal && rm.m.autoGoal !== false) it.cfg.goal = st.goal; }   // the goal set on the Watch, when it is sent
       const closed = allClosed(rm);
       if (!rm.played) { rm.played = true; playIntro(rm); }
       else {

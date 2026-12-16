@@ -61,8 +61,11 @@
       <div class="mt" id="hookurl" style="font-family:ui-monospace,monospace;font-size:12px;word-break:break-all;user-select:all;padding:8px 10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px">${esc(url)}</div>
       <button class="small mt" data-a="copyhook">Copy</button>
       <div class="dim small mt">${rec.length ? 'Recent syncs' : 'No sync received yet.'}</div>
-      ${rec.map(r => `<div class="small" style="margin-top:4px">${esc(new Date(r.t).toLocaleTimeString())} · ${esc(Object.entries(r.kinds || {}).map(([k, n]) => `${friendly(k)} ${n}`).join(', ') || 'nothing readable')}</div>`).join('')}
+      ${rec.map(r => { const n = Object.values(r.kinds || {}).reduce((x, y) => x + y, 0), list = Object.entries(r.kinds || {}).sort((x, y) => y[1] - x[1]);
+        return `<details class="sync" data-t="${r.t}" ${S.openSync && S.openSync.has(String(r.t)) ? 'open' : ''}><summary>${esc(new Date(r.t).toLocaleTimeString())} <span class="dim">· ${n.toLocaleString()} reading${n === 1 ? '' : 's'} · ${list.length} type${list.length === 1 ? '' : 's'}</span></summary>
+          <div class="synclist">${list.map(([k, c]) => `<div><span>${esc(friendly(k))}</span><span class="dim">${c.toLocaleString()}</span></div>`).join('') || '<div class="dim">Nothing readable</div>'}</div></details>`; }).join('')}
       <div class="small mt"><a href="/api/payloads" target="_blank" style="color:inherit">Show last raw payload</a></div><div class="mt"></div>`;
+    el.querySelectorAll('details.sync').forEach(d => d.addEventListener('toggle', () => { S.openSync = S.openSync || new Set(); d.open ? S.openSync.add(d.dataset.t) : S.openSync.delete(d.dataset.t); }));
   }
   function renderStatus() {
     const el = document.getElementById('status'); if (!el) return;
@@ -151,7 +154,7 @@
           return `<div class="ringrow"><input type="checkbox" data-p="${p}.enabled" data-t="b" ${r.enabled !== false ? 'checked' : ''}>
             ${fText('Label', p + '.label')}${srcSelect('Data source', p + '.metric', r.guess)}${fColor('Colour', p + '.color')}
             <div class="grid3" style="grid-column:2/-1">${fSel('Measure', p + '.agg', AGG)}${fNum('Goal', p + '.goal', 1, 100000)}${fText('Unit', p + '.unit')}</div></div>`; }).join('')}</div>
-        <div class="checks">${m.display === 'bars' ? '' : fChk('Caption under rings', base + '.caption.enabled')}${fChk('Show goal', base + '.caption.showGoal')}${fChk('Celebrate when all rings close', 'behavior.celebrate')}</div></div>`;
+        <div class="checks">${m.display === 'bars' ? '' : fChk('Caption under rings', base + '.caption.enabled')}${fChk('Show goal', base + '.caption.showGoal')}${fChk('Use goals from Health data when sent', base + '.autoGoal')}${fChk('Celebrate when all rings close', 'behavior.celebrate')}</div></div>`;
     }
     if (m.type === 'text') {
       return `<div class="mod ${m.enabled === false ? 'off' : ''}">${head(esc(m.label || 'Text'))}

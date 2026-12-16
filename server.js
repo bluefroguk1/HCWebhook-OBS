@@ -59,6 +59,7 @@ const KEEP_MS = 3 * 864e5, MAX_RECS = 6000;
 let store = readJSON(STORE_FILE, {});
 store.metrics = store.metrics || {};      // kind -> { recs: { 's|e': { s, e, v, x? } } }
 store.last = store.last || null;          // { t, platform, kinds: { steps: 3 } }
+store.rings = store.rings || {};          // date -> Apple Activity ring totals and goals
 store.log = store.log || [];              // recent deliveries, newest first
 store.raw = store.raw || [];              // last few raw payloads (trimmed), to see exactly what the app sends
 let saveT = null;
@@ -73,6 +74,13 @@ const num = x => { const n = typeof x === 'string' && x.trim() !== '' ? +x : x; 
 // One item of one array in the payload, e.g. { count: 812, start_time, end_time } or { bpm: 64, time }.
 function readItem(kind, it) {
   if (!it || typeof it !== 'object') return null;
+  if (kind === 'sleep' && it.session_end_time) {   // iOS: one item per night, with stages; time asleep = everything but AWAKE
+    const e = ms(it.session_end_time), dur = num(it.duration_seconds);
+    if (e == null || !dur) return null;
+    const stages = Array.isArray(it.stages) ? it.stages : [];
+    const awake = stages.filter(x => /awake/i.test(x && x.stage)).reduce((a, x) => a + (num(x.duration_seconds) || 0), 0);
+    return { s: e - dur * 1000, e, v: Math.max(0, dur - awake) / 60 };   // minutes
+  }
   const f = VALUE_FIELD[kind], fields = Object.keys(it);
   let key = f && num(it[f]) != null ? f : VALUE_GUESS.find(k => num(it[k]) != null);
   if (!key) key = fields.find(k => !TIME_FIELDS.has(k) && num(it[k]) != null);
@@ -94,12 +102,21 @@ function ingest(payload, meta = {}) {
     if (typeof p.platform === 'string') platform = p.platform.slice(0, 20);
     for (const [kind, arr] of Object.entries(p)) {
       if (!Array.isArray(arr) || !/^[a-z][a-z0-9_]{0,40}$/i.test(kind)) continue;
+      if (kind === 'activity_rings') {   // the Watch's own Move / Exercise / Stand totals and goals
+        for (const r of arr) {
+          if (!r || typeof r.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) continue;
+          store.rings[r.date] = { t: now, move: num(r.move_kilocalories), moveGoal: num(r.move_goal_kilocalories), exercise: num(r.exercise_minutes), exerciseGoal: num(r.exercise_goal_minutes), stand: num(r.stand_hours), standGoal: num(r.stand_goal_hours) };
+          kinds[kind] = (kinds[kind] || 0) + 1;
+        }
+        continue;
+      }
       const m = store.metrics[kind] = store.metrics[kind] || { recs: {} };
       for (const it of arr) { const r = readItem(kind, it); if (!r) continue; m.recs[r.s + '|' + r.e] = r; kinds[kind] = (kinds[kind] || 0) + 1; }
       const keys = Object.keys(m.recs);
       if (keys.length > MAX_RECS) { keys.sort((a, b) => m.recs[a].e - m.recs[b].e).slice(0, keys.length - MAX_RECS).forEach(k => delete m.recs[k]); }
     }
   }
+  for (const d of Object.keys(store.rings)) if (now - Date.parse(d) > 8 * 864e5) delete store.rings[d];
   for (const [kind, m] of Object.entries(store.metrics)) {   // forget what is older than a few days
     for (const [k, r] of Object.entries(m.recs)) if (now - r.e > KEEP_MS) delete m.recs[k];
     if (!Object.keys(m.recs).length && !kinds[kind]) delete store.metrics[kind];
@@ -112,17 +129,19 @@ function ingest(payload, meta = {}) {
 }
 
 // ---------------------------------------------------------------- what the app can send, in plain words
-const NAMES = { steps: 'Steps', heart_rate: 'Heart rate', resting_heart_rate: 'Resting heart rate', heart_rate_variability: 'Heart-rate variability', active_calories: 'Active calories',
+const NAMES = { ring_move: 'Move ring', ring_exercise: 'Exercise ring', ring_stand: 'Stand ring', flights_climbed: 'Flights climbed', walking_heart_rate: 'Walking heart rate', steps: 'Steps', heart_rate: 'Heart rate', resting_heart_rate: 'Resting heart rate', heart_rate_variability: 'Heart-rate variability', active_calories: 'Active calories',
   total_calories: 'Total calories', basal_metabolic_rate: 'Basal metabolic rate', distance: 'Distance', exercise_sessions: 'Workouts', exercise_minutes: 'Workout minutes', sleep: 'Sleep', weight: 'Weight', height: 'Height',
   body_fat: 'Body fat', lean_body_mass: 'Lean body mass', bone_mass: 'Bone mass', blood_pressure: 'Blood pressure', blood_glucose: 'Blood glucose', oxygen_saturation: 'Blood oxygen',
   body_temperature: 'Body temperature', skin_temperature: 'Skin temperature', respiratory_rate: 'Respiratory rate', hydration: 'Hydration', nutrition: 'Nutrition', vo2_max: 'VO2 max' };
-const UNITS = { steps: '', heart_rate: 'bpm', resting_heart_rate: 'bpm', active_calories: 'kcal', total_calories: 'kcal', distance: 'm', exercise_minutes: 'min', sleep: 'min', weight: 'kg', oxygen_saturation: '%', vo2_max: 'ml/kg/min' };
+const UNITS = { ring_move: 'kcal', ring_exercise: 'min', ring_stand: 'h', flights_climbed: '', steps: '', heart_rate: 'bpm', resting_heart_rate: 'bpm', active_calories: 'kcal', total_calories: 'kcal', distance: 'm', exercise_minutes: 'min', sleep: 'min', weight: 'kg', oxygen_saturation: '%', vo2_max: 'ml/kg/min' };
 const humanise = k => { const t = String(k).replace(/_/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
 
 // Kinds derived from others. Health Connect has no "exercise minutes" ring, so it is the time spent in logged workouts.
 const DERIVED = { exercise_minutes: { from: 'exercise_sessions', f: r => r.v / 60 } };
+const RING = { ring_move: ['move', 'moveGoal'], ring_exercise: ['exercise', 'exerciseGoal'], ring_stand: ['stand', 'standGoal'] };
 const available = () => {
   const ids = new Set(Object.keys(store.metrics).filter(k => Object.keys(store.metrics[k].recs).length));
+  if (Object.keys(store.rings).length) Object.keys(RING).forEach(k => ids.add(k));
   for (const [d, o] of Object.entries(DERIVED)) if (ids.has(o.from)) ids.add(d);
   return ids;
 };
@@ -171,7 +190,12 @@ function metricStats(id) {
   const zone = tzName(), today = dayIn(Date.now(), zone), all = recsOf(id).sort((a, b) => a.e - b.e || a.s - b.s);
   let v;
   if (!available().has(id)) v = { error: 404 };
-  else {
+  else if (RING[id]) {   // ring totals come ready-made from the phone, with the goal you set on the Watch
+    const [f, g] = RING[id], days = Object.keys(store.rings).sort(), cur = store.rings[today], last = store.rings[days[days.length - 1]];
+    const val = cur && cur[f] != null ? cur[f] : 0;
+    v = { n: cur ? 1 : 0, unit: UNITS[id], sum: val, hours: val, spark: [], latest: { value: val, t: new Date((cur || last).t).toISOString() } };
+    if (last && last[g]) v.goal = (cur && cur[g]) || last[g];
+  } else {
     const mid = r => (r.s + r.e) / 2;
     const pts = all.filter(r => dayIn(mid(r), zone) === today);   // only today counts towards totals
     const last = all[all.length - 1], day = all.filter(r => Date.now() - r.e < 864e5), vals = day.map(r => r.v), step = Math.max(1, Math.ceil(day.length / 48));
@@ -200,17 +224,20 @@ const LIB = [
   { key: 'resp', group: 'Heart', label: 'Respiratory rate', desc: 'Latest breaths per minute', id: 'respiratory_rate', agg: 'latest', unit: '/MIN', color: '#5ac8fa' },
   { key: 'steps', group: 'Activity', label: 'Steps today', desc: 'Total steps since midnight', id: 'steps', agg: 'sum', unit: '', color: '#ffffff' },
   { key: 'distance', group: 'Activity', label: 'Distance today', desc: 'Distance since midnight', id: 'distance', agg: 'sum', unit: 'KM', color: '#30d158', decimals: 2, convert: 'm_to_km' },
-  { key: 'move', group: 'Rings', label: 'Move (active calories)', desc: 'Active calories today', id: 'active_calories', agg: 'sum', unit: 'KCAL', color: '#fa114f' },
+  { key: 'move', group: 'Rings', label: 'Move (active calories)', desc: 'Move ring (or active calories)', ids: ['ring_move', 'active_calories'], agg: 'sum', unit: 'KCAL', color: '#fa114f' },
+  { key: 'flights', group: 'Activity', label: 'Flights climbed', desc: 'Floors climbed today', id: 'flights_climbed', agg: 'sum', unit: 'FLOORS', color: '#ffd60a' },
   { key: 'calories', group: 'Activity', label: 'Total calories today', desc: 'Active plus resting calories', id: 'total_calories', agg: 'sum', unit: 'KCAL', color: '#ff9500' },
-  { key: 'exercise', group: 'Rings', label: 'Workout minutes', desc: 'Time in logged workouts today', id: 'exercise_minutes', agg: 'sum', unit: 'MIN', color: '#a6ff00' },
-  { key: 'stand', group: 'Rings', label: 'Active hours', desc: 'Hours today with any steps', id: 'steps', agg: 'hours', unit: 'HRS', color: '#00d4ff' },
+  { key: 'exercise', group: 'Rings', label: 'Exercise minutes', desc: 'Exercise ring (or time in workouts)', ids: ['ring_exercise', 'exercise_minutes'], agg: 'sum', unit: 'MIN', color: '#a6ff00' },
+  { key: 'stand', group: 'Rings', label: 'Stand hours', desc: 'Stand ring hours (or hours with steps)', ids: ['ring_stand', 'steps'], agg: 'hours', unit: 'HRS', color: '#00d4ff' },
   { key: 'workouts', group: 'Activity', label: 'Workouts today', desc: 'Number of logged workouts', id: 'exercise_sessions', agg: 'sum', unit: '', color: '#ff9500' },
   { key: 'sleep', group: 'Body', label: 'Sleep', desc: 'Time asleep, ending today', id: 'sleep', agg: 'sum', unit: 'H', color: '#5e5ce6', decimals: 1, convert: 'min_to_h' },
   { key: 'weight', group: 'Body', label: 'Weight', desc: 'Latest weight', id: 'weight', agg: 'latest', unit: 'KG', color: '#ffffff', decimals: 1 },
   { key: 'vo2', group: 'Body', label: 'VO2 max', desc: 'Latest cardio fitness', id: 'vo2_max', agg: 'latest', unit: 'ML/KG/MIN', color: '#32ade6', decimals: 1 },
 ];
+LIB.forEach(l => { if (!l.ids) l.ids = [l.id]; });
 const LIBK = Object.fromEntries(LIB.map(l => [l.key, l]));
-const guessId = key => (LIBK[key] ? LIBK[key].id : null);
+const firstAvailable = l => l.ids.find(i => available().has(i)) || null;
+const guessId = key => { const l = LIBK[key]; return l ? firstAvailable(l) || l.ids[l.ids.length - 1] : null; };
 
 // ---------------------------------------------------------------- overlay templates
 const uid = () => rnd(4);
@@ -218,8 +245,8 @@ const ring = (key, label, color, goal, unit, guess) => ({ key, label, color, goa
 const T = {
   rings: () => ({
     id: uid(), type: 'rings', enabled: true, display: 'rings', size: 170, thickness: 15,
-    caption: { enabled: true, cycleSec: 4, showGoal: true }, celebrate: true,
-    rings: [ring('move', 'Move', '#fa114f', 500, 'KCAL', 'move'), ring('exercise', 'Exercise', '#a6ff00', 30, 'MIN', 'exercise'), { ...ring('stand', 'Active', '#00d4ff', 12, 'HRS', 'stand'), agg: 'hours' }],
+    caption: { enabled: true, cycleSec: 4, showGoal: true }, celebrate: true, autoGoal: true,
+    rings: [ring('move', 'Move', '#fa114f', 500, 'KCAL', 'move'), ring('exercise', 'Exercise', '#a6ff00', 30, 'MIN', 'exercise'), { ...ring('stand', 'Stand', '#00d4ff', 12, 'HRS', 'stand'), agg: 'hours' }],
   }),
   metric: o => ({
     id: uid(), type: 'metric', enabled: true, label: 'Metric', metric: '', guess: '', agg: 'latest', unit: '', decimals: 0,
@@ -375,7 +402,7 @@ const server = http.createServer(async (req, res) => {
       });
       if (p === '/api/test' && req.method === 'POST') return send(res, 200, connectionStatus());
       if (p === '/api/payloads') return send(res, 200, { payloads: store.raw });
-      if (p === '/api/metrics') return send(res, 200, { metrics: catalog(), guesses: Object.fromEntries(LIB.map(l => [l.key, available().has(l.id) ? l.id : null])) });
+      if (p === '/api/metrics') return send(res, 200, { metrics: catalog(), guesses: Object.fromEntries(LIB.map(l => [l.key, firstAvailable(l)])) });
       if (p === '/api/sources' && req.method === 'POST') {
         const b = await body(req); const s = newSource(b.preset); if (b.name) s.name = String(b.name).slice(0, 80);
         cfg.sources.push(s); save(); return send(res, 200, s);
