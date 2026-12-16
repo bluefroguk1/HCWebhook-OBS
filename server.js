@@ -119,7 +119,8 @@ function ingest(payload, meta = {}) {
   }
   for (const d of Object.keys(store.rings)) if (now - Date.parse(d) > 8 * 864e5) delete store.rings[d];
   for (const [kind, m] of Object.entries(store.metrics)) {   // forget what is older than a few days
-    for (const [k, r] of Object.entries(m.recs)) if (now - r.e > KEEP_MS) delete m.recs[k];
+    const newest = new Set(Object.keys(m.recs).sort((a, b) => m.recs[b].e - m.recs[a].e).slice(0, 30));   // always keep the latest few, however old
+    for (const [k, r] of Object.entries(m.recs)) if (now - r.e > KEEP_MS && !newest.has(k)) delete m.recs[k];
     if (!Object.keys(m.recs).length && !kinds[kind]) delete store.metrics[kind];
   }
   store.last = { t: now, platform, kinds };
@@ -395,6 +396,7 @@ const server = http.createServer(async (req, res) => {
         lib: LIB.map(l => ({ key: l.key, group: l.group, label: l.label, desc: l.desc, module: libModule(l.key) })),
       });
       if (p === '/api/test' && req.method === 'POST') return send(res, 200, connectionStatus());
+      if (p === '/api/stats') return send(res, 200, { now: Date.now(), tz: tzName(), rings: store.rings, stats: Object.fromEntries([...available()].map(id => { const v = metricStats(id); return [id, { today: v.sum, n: v.n, hours: v.hours, latest: v.latest, goal: v.goal, avg24h: v.avg, min24h: v.min, max24h: v.max }]; })) });
       if (p === '/api/payloads') return send(res, 200, { payloads: store.raw });
       if (p === '/api/metrics') return send(res, 200, { metrics: catalog(), guesses: Object.fromEntries(LIB.map(l => [l.key, firstAvailable(l)])) });
       if (p === '/api/sources' && req.method === 'POST') {

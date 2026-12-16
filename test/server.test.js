@@ -132,3 +132,12 @@ test('iOS payload: sleep sessions count time asleep, and a ring day with no entr
   const mv = metricStats('ring_move');
   assert.equal(mv.sum, 0); assert.equal(mv.goal, 450);
 });
+
+test('old readings are pruned, except the newest few of each kind (weight, resting heart rate)', () => {
+  reset();
+  const now = Date.now();
+  ingest({ weight: [{ kg: 107.26, time: iso(now - 70 * 864e5) }] });
+  ingest({ steps: [{ count: 5, start_time: iso(now - 600000), end_time: iso(now - 300000) }] });   // a later sync triggers pruning
+  statCache.clear();
+  assert.equal(metricStats('weight').latest.value, 107.26);
+});
