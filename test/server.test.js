@@ -50,10 +50,12 @@ test('readItem understands the documented shapes and ignores junk', () => {
 });
 
 test('totalOf never counts a reading twice', () => {
-  const r = (s, e, v) => ({ s, e, v });
-  assert.equal(totalOf([r(0, 10, 100), r(10, 20, 50), r(20, 30, 25)]), 175);        // separate intervals add up
-  assert.equal(totalOf([r(0, 100, 900), r(0, 10, 100), r(10, 20, 50)]), 900);       // a day total that already contains them
-  assert.equal(totalOf([r(0, 100, 100), r(0, 10, 100), r(10, 20, 50)]), 150);       // the pieces are bigger: they win
+  const r = (s, e, v, t) => ({ s, e, v, t });
+  assert.equal(totalOf([r(0, 10, 100), r(10, 20, 50), r(20, 30, 25)]), 175);                 // separate intervals add up
+  assert.equal(totalOf([r(0, 100, 900), r(0, 10, 100), r(10, 20, 50)]), 900);                // no arrival times: the widest wins
+  assert.equal(totalOf([r(0, 100, 100, 1), r(0, 10, 100, 2), r(10, 20, 50, 3)]), 150);       // newer pieces beat an older whole
+  assert.equal(totalOf([r(0, 100, 1234, 1), r(20, 100, 234, 2)]), 234);                      // the newest reading wins over an older overlapping one
+  assert.equal(totalOf([r(5, 5, 70), r(6, 6, 72)]), 142);                                    // single moments just add
   assert.equal(totalOf([]), 0);
 });
 

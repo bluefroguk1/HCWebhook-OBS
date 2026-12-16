@@ -62,6 +62,7 @@ store.last = store.last || null;          // { t, platform, kinds: { steps: 3 } 
 store.rings = store.rings || {};          // date -> Apple Activity ring totals and goals
 store.log = store.log || [];              // recent deliveries, newest first
 store.raw = store.raw || [];              // last few raw payloads (trimmed), to see exactly what the app sends
+delete store.metrics.activity_rings;      // an older version stored the ring block as if it were a metric
 let saveT = null;
 const persist = () => { if (saveT) return; saveT = setTimeout(() => { saveT = null; try { writeJSON(STORE_FILE, store); } catch (e) { console.error('Could not save readings:', e.message); } }, 2000); };
 
@@ -111,7 +112,7 @@ function ingest(payload, meta = {}) {
         continue;
       }
       const m = store.metrics[kind] = store.metrics[kind] || { recs: {} };
-      for (const it of arr) { const r = readItem(kind, it); if (!r) continue; m.recs[r.s + '|' + r.e] = r; kinds[kind] = (kinds[kind] || 0) + 1; }
+      for (const it of arr) { const r = readItem(kind, it); if (!r) continue; r.t = now; m.recs[r.s + '|' + r.e] = r; kinds[kind] = (kinds[kind] || 0) + 1; }
       const keys = Object.keys(m.recs);
       if (keys.length > MAX_RECS) { keys.sort((a, b) => m.recs[a].e - m.recs[b].e).slice(0, keys.length - MAX_RECS).forEach(k => delete m.recs[k]); }
     }
@@ -166,21 +167,14 @@ function startOfDay(tz, now = new Date()) {
 const dayIn = (ts, zone) => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(ts)); } catch { return new Date(ts).toISOString().slice(0, 10); } };
 const hourIn = (ts, zone) => { try { return +new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hour12: false }).format(new Date(ts)) % 24; } catch { return new Date(ts).getUTCHours(); } };
 
-// Add up readings without counting anything twice. The app may send one reading for the whole day and later
-// smaller ones inside it (or the other way round): a reading that covers the others replaces them, never adds to them.
+// Add up readings without counting anything twice. When readings overlap (the app resends a day with a newer
+// number, or sends a whole-day bucket and smaller ones inside it) the most recently received one wins and the
+// overlapped ones are dropped. Readings that do not overlap add up.
 function totalOf(recs) {
-  const sorted = [...recs].sort((a, b) => a.s - b.s || b.e - a.e);
-  let total = 0, i = 0;
-  while (i < sorted.length) {
-    const group = [sorted[i]]; let end = sorted[i].e; i++;
-    while (i < sorted.length && sorted[i].s < end) { group.push(sorted[i]); end = Math.max(end, sorted[i].e); i++; }
-    const lo = Math.min(...group.map(r => r.s));
-    const whole = group.filter(r => r.s <= lo && r.e >= end && r.e > r.s);   // one reading spanning the whole group
-    const rest = whole.length ? group.filter(r => !whole.includes(r)) : group;
-    const restSum = rest.reduce((a, r) => a + r.v, 0);
-    total += whole.length ? Math.max(Math.max(...whole.map(r => r.v)), restSum) : restSum;
-  }
-  return total;
+  if (recs.every(r => r.e === r.s)) return recs.reduce((a, r) => a + r.v, 0);   // single moments, e.g. heart rate: nothing to overlap
+  const order = [...recs].sort((a, b) => (b.t || 0) - (a.t || 0) || (b.e - b.s) - (a.e - a.s) || b.v - a.v), taken = [];
+  for (const r of order) if (!taken.some(x => r.s < x.e && x.s < r.e)) taken.push(r);
+  return taken.reduce((a, r) => a + r.v, 0);
 }
 
 const statCache = new Map();
