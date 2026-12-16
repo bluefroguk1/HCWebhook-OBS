@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Overlay</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html, body { margin: 0; background: transparent; }
+  body { display: inline-block; width: max-content; box-sizing: border-box; }
+  #root { display: inline-flex; align-items: center; box-sizing: border-box; }
+  .ringcol { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .ringcol svg { display: block; overflow: visible; }
+  .barcol { display: flex; flex-direction: column; gap: 12px; }
+  .barrow svg { display: block; overflow: visible; }
+  .barhead { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 14px; font-weight: 700; margin-bottom: 4px; white-space: nowrap; }
+  .barcol.celebrate { animation: pulse 1s ease-in-out 2; }
+  .barcol .caption { text-align: center; font-weight: 700; font-size: 14px; }
+  .track { fill: none; }
+  .arc { fill: none; stroke-linecap: round; } .barrow .track { stroke-linecap: round; }
+  .ringcol svg.celebrate { animation: pulse 1s ease-in-out 2; }
+  @keyframes pulse { 0%,100% { transform: scale(1); filter: none; } 40% { transform: scale(1.09); filter: drop-shadow(0 0 12px rgba(255,255,255,.55)); } }
+  .caption { font-size: 16px; font-weight: 700; white-space: nowrap; min-height: 22px; transition: opacity .3s; display: flex; gap: .35em; align-items: baseline; }
+  .caption.out { opacity: 0; }
+  .stack { display: flex; flex-direction: column; gap: 10px; min-width: 150px; }
+  /* Stacked layout under rings/bars: extra data sits centred, side by side while it fits the card, else on a new row.
+     width:0 + min-width:100% lets the rings/bars set the card width and the data wrap inside it. */
+  .stack.wrap { flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 10px 24px; width: 0; min-width: 100%; }
+  .stack.wrap .metric, .stack.wrap .textmod, .stack.wrap .statusmod { text-align: center; }
+  .stack.wrap .metric .row { justify-content: center; }
+  .stack.wrap .metric svg.spark { margin-left: auto; margin-right: auto; }
+  .metric .label { font-size: 15px; font-weight: 600; }
+  .metric .row { display: flex; align-items: baseline; }
+  .metric .num { font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  .metric.sm .num { font-size: 28px; } .metric.md .num { font-size: 40px; } .metric.lg .num { font-size: 60px; }
+  .metric .unit { font-size: 16px; font-weight: 600; margin-left: 4px; }
+  .metric .sub { font-size: 12px; opacity: .55; min-height: 14px; }
+  .metric.stale .row { opacity: .45; }
+  .metric svg.spark { display: block; margin-top: 4px; overflow: visible; }
+  .textblk .title { font-size: 15px; font-weight: 600; margin-bottom: 3px; }
+  .textblk .body { line-height: 1.35; transition: opacity .35s; } .textblk.sm .body { font-size: 13px; } .textblk.md .body { font-size: 16px; } .textblk.lg .body { font-size: 20px; }
+  .textblk .sub { font-size: 12px; opacity: .55; margin-top: 3px; } .textblk .none { opacity: .5; font-style: italic; }
+  .status { display: flex; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 600; white-space: nowrap; }
+  .status .dot { width: 10px; height: 10px; border-radius: 50%; align-self: center; background: #8b95a7; transition: background .4s; }
+  .status .dot.ok { background: #30d158; } .status .dot.warn { background: #ff9f0a; } .status .dot.bad { background: #ff453a; }
+  .status .lbl { opacity: .75; font-weight: 600; } .status .num { font-size: 18px; font-weight: 700; }
+  number-flow { font-variant-numeric: tabular-nums; line-height: 1; --number-flow-mask-height: .2em; }
+  .dash { display: inline-block; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="/number-flow.js"></script>
+<script src="/overlay.js"></script>
+</body>
+</html>

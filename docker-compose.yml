@@ -1,0 +1,24 @@
+# HC Webhook OBS: turns the health data your phone sends with the HC Webhook app into OBS Browser Source overlays.
+#
+# Install: put this file (and an optional .env next to it) anywhere and run
+#     docker compose up -d
+# or paste it into a Docker manager such as Arcane. No clone or build needed.
+#
+# Then open http://<this-machine>:8090, copy the webhook address from the left-hand panel
+# and add it as a webhook URL in the HC Webhook app.
+services:
+  studio:
+    image: ghcr.io/bluefroguk1/hcwebhook-obs:${STUDIO_VERSION:-latest}
+    container_name: hcwebhook-obs
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Europe/London}                # decides when "today" starts
+      HOOK_TOKEN: ${HOOK_TOKEN:-}             # optional: choose the secret in the webhook address; empty = one is generated for you
+      STUDIO_PASSWORD: ${STUDIO_PASSWORD:-}   # optional sign-in for the web page; empty = no password
+    volumes:
+      - studio_data:/data
+    ports:
+      - "${STUDIO_PORT:-8090}:8090"
+
+volumes:
+  studio_data:
