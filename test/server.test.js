@@ -8,7 +8,7 @@ process.env.TZ = 'Europe/London';
 const { startOfDay, totalOf, makeSession, loggedIn, clean, validOverlay, metricStats, statCache, ingest, store, readItem, server, hookToken } = require('../server.js');
 
 const iso = ms => new Date(ms).toISOString();
-const reset = () => { for (const k of Object.keys(store.metrics)) delete store.metrics[k]; for (const d of Object.keys(store.rings)) delete store.rings[d]; store.last = null; statCache.clear(); };
+const reset = () => { for (const k of Object.keys(store.metrics)) delete store.metrics[k]; for (const d of Object.keys(store.rings)) delete store.rings[d]; for (const k of Object.keys(store.seen)) delete store.seen[k]; store.last = null; statCache.clear(); };
 
 test('startOfDay is local midnight, also on a clock-change day', () => {
   assert.equal(startOfDay('Europe/London', new Date('2026-03-29T12:00:00Z')).toISOString(), '2026-03-29T00:00:00.000Z');
@@ -140,4 +140,14 @@ test('old readings are pruned, except the newest few of each kind (weight, resti
   ingest({ steps: [{ count: 5, start_time: iso(now - 600000), end_time: iso(now - 300000) }] });   // a later sync triggers pruning
   statCache.clear();
   assert.equal(metricStats('weight').latest.value, 107.26);
+});
+
+test('a kind the app has sent stays available after its readings are cleared, showing zero', () => {
+  reset();
+  ingest({ steps: [{ count: 234, start_time: iso(Date.now() - 3600000), end_time: iso(Date.now()) }] });
+  ingest({ activity_rings: [] });
+  for (const k of Object.keys(store.metrics)) delete store.metrics[k];   // what Clear does
+  statCache.clear();
+  const v = metricStats('steps');
+  assert.equal(v.error, undefined); assert.equal(v.sum, 0);
 });

@@ -59,6 +59,8 @@ const KEEP_MS = 3 * 864e5, MAX_RECS = 6000;
 let store = readJSON(STORE_FILE, {});
 store.metrics = store.metrics || {};      // kind -> { recs: { 's|e': { s, e, v, x? } } }
 store.last = store.last || null;          // { t, platform, kinds: { steps: 3 } }
+store.seen = store.seen || {};            // every kind of data the app has ever sent, so it stays in the menu even with nothing stored
+for (const l of store.log || []) for (const k of Object.keys(l.kinds || {})) store.seen[k] = Math.max(store.seen[k] || 0, l.t);
 store.rings = store.rings || {};          // date -> Apple Activity ring totals and goals
 store.log = store.log || [];              // recent deliveries, newest first
 store.raw = store.raw || [];              // last few raw payloads (trimmed), to see exactly what the app sends
@@ -123,6 +125,7 @@ function ingest(payload, meta = {}) {
     for (const [k, r] of Object.entries(m.recs)) if (now - r.e > KEEP_MS && !newest.has(k)) delete m.recs[k];
     if (!Object.keys(m.recs).length && !kinds[kind]) delete store.metrics[kind];
   }
+  for (const k of Object.keys(kinds)) store.seen[k] = now;
   store.last = { t: now, platform, kinds };
   store.log.unshift({ t: now, platform, kinds, ip: meta.ip || '' }); store.log.length = Math.min(store.log.length, 20);
   store.raw.unshift({ t: now, body: meta.raw }); store.raw.length = Math.min(store.raw.length, 3);
@@ -143,7 +146,8 @@ const DERIVED = { exercise_minutes: { from: 'exercise_sessions', f: r => r.v / 6
 const RING = { ring_move: ['move', 'moveGoal'], ring_exercise: ['exercise', 'exerciseGoal'], ring_stand: ['stand', 'standGoal'] };
 const available = () => {
   const ids = new Set(Object.keys(store.metrics).filter(k => Object.keys(store.metrics[k].recs).length));
-  if (Object.keys(store.rings).length) Object.keys(RING).forEach(k => ids.add(k));
+  if (Object.keys(store.rings).length || store.seen.activity_rings) Object.keys(RING).forEach(k => ids.add(k));
+  for (const k of Object.keys(store.seen)) if (k !== 'activity_rings') ids.add(k);
   for (const [d, o] of Object.entries(DERIVED)) if (ids.has(o.from)) ids.add(d);
   return ids;
 };
@@ -188,7 +192,7 @@ function metricStats(id) {
   else if (RING[id]) {   // ring totals come ready-made from the phone, with the goal you set on the Watch
     const [f, g] = RING[id], days = Object.keys(store.rings).sort(), cur = store.rings[today], last = store.rings[days[days.length - 1]];
     const val = cur && cur[f] != null ? cur[f] : 0;
-    v = { n: cur ? 1 : 0, unit: UNITS[id], sum: val, hours: val, spark: [], latest: { value: val, t: new Date((cur || last).t).toISOString() } };
+    v = { n: cur ? 1 : 0, unit: UNITS[id], sum: val, hours: val, spark: [], latest: (cur || last) ? { value: val, t: new Date((cur || last).t).toISOString() } : undefined };
     if (last && last[g]) v.goal = (cur && cur[g]) || last[g];
   } else {
     const mid = r => (r.s + r.e) / 2;
