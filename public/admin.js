@@ -54,17 +54,19 @@
   }
   function renderHook() {
     const el = document.getElementById('hook'); if (!el || !S.st.hook) return;
-    const url = location.origin + S.st.hook.path, t = S.test, rec = (t && t.recent) || [];
-    el.innerHTML = `<div class="dim small">In the HC Webhook app, add this as a webhook URL. Use your computer's address (for example its IP) if the phone cannot resolve ${esc(location.hostname)}.</div>
+    const t = S.test, show = !(t && t.connected) || S.hookOpen;   // hidden once connected, unless the status is clicked
+    if (!show) { el.innerHTML = ''; return; }
+    const url = location.origin + S.st.hook.path, rec = (t && t.recent) || [];
+    el.innerHTML = `<h2 style="margin:0 0 8px">Webhook</h2><div class="dim small">In the HC Webhook app, add this as a webhook URL</div>
       <div class="urlbox mt"><input type="text" readonly value="${esc(url)}" id="hookurl"><button class="small" data-a="copyhook">Copy</button></div>
       <div class="dim small mt">${rec.length ? 'Recent syncs' : 'No sync received yet.'}</div>
       ${rec.map(r => `<div class="small" style="margin-top:4px">${esc(new Date(r.t).toLocaleTimeString())} · ${esc(Object.entries(r.kinds || {}).map(([k, n]) => `${friendly(k)} ${n}`).join(', ') || 'nothing readable')}</div>`).join('')}
-      <div class="small mt"><a href="/api/payloads" target="_blank" style="color:inherit">Show last raw payload</a></div>`;
+      <div class="small mt"><a href="/api/payloads" target="_blank" style="color:inherit">Show last raw payload</a></div><div class="mt"></div>`;
   }
   function renderStatus() {
     const el = document.getElementById('status'); if (!el) return;
     const t = S.test;
-    const [cls, txt, tip] = S.saveErr && S.saveErr.id === S.sel ? ['bad', 'Not saved', S.saveErr.msg] : !t ? ['', 'Checking…', ''] : t.connected ? ['ok', 'Receiving', t.url || ''] : ['bad', 'Waiting for data', t.reason || ''];
+    const [cls, txt, tip] = S.saveErr && S.saveErr.id === S.sel ? ['bad', 'Not saved', S.saveErr.msg] : !t ? ['', 'Checking…', ''] : t.connected ? ['ok', 'Receiving', t.url || ''] : ['bad', 'Not connected', t.reason || ''];
     el.title = tip; el.innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}`; renderHook();
   }
   const humanise = id => { const t = String(id).split('.').slice(-1)[0].replace(/_/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
@@ -80,12 +82,12 @@
 
   function renderSide() {
     const el = document.getElementById('side');
-    el.innerHTML = `<div class="top"><div class="row" style="gap:8px;flex-wrap:nowrap;white-space:nowrap"><h1 style="font-size:15px;margin:0">HC Webhook OBS</h1><span class="pill" id="status"></span></div>${S.auth ? '<button class="small" data-a="logout">Sign out</button>' : ''}</div>
+    el.innerHTML = `<div class="top"><div class="row" style="gap:8px;flex-wrap:nowrap;white-space:nowrap"><h1 style="font-size:15px;margin:0">HC Webhook OBS</h1><span class="pill" id="status" data-a="togglehook" style="cursor:pointer"></span></div>${S.auth ? '<button class="small" data-a="logout">Sign out</button>' : ''}</div>
+      <div id="hook"></div>
       <div class="row spread"><h2 style="margin:0">Overlays</h2><button class="small primary" data-a="newmenu">+ New</button></div>
       <div id="newmenu"></div>
       <div class="mt">${S.st.sources.map(s => `<div class="src ${s.id === S.sel ? 'sel' : ''}" data-a="sel:${s.id}"><div><div>${esc(s.name)}</div>
-        <div class="dim small">${esc(s.modules.filter(m => m.enabled !== false).map(m => m.type === 'rings' ? 'Rings' : (m.label || 'Metric')).join(' · ') || 'Empty')}</div></div></div>`).join('') || '<div class="dim small">No overlays yet. Create one with + New.</div>'}</div>
-      <h2 class="mt">Webhook</h2><div id="hook"></div>`;
+        <div class="dim small">${esc(s.modules.filter(m => m.enabled !== false).map(m => m.type === 'rings' ? 'Rings' : (m.label || 'Metric')).join(' · ') || 'Empty')}</div></div></div>`).join('') || '<div class="dim small">No overlays yet. Create one with + New.</div>'}</div>`;
     renderStatus(); renderNewMenu(); renderHook();
     el.onclick = onClick;
   }
@@ -271,6 +273,7 @@
       else if (a === 'rm') { s.modules.splice(+x, 1); changed(true); }
       else if (a === 'mv') { const i = +x, j = i + +y; if (j >= 0 && j < s.modules.length) { [s.modules[i], s.modules[j]] = [s.modules[j], s.modules[i]]; changed(true); } }
       else if (a === 'copy') { const u = document.getElementById('u'); u.select(); try { await navigator.clipboard.writeText(u.value); } catch { document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1200); }
+      else if (a === 'togglehook') { S.hookOpen = !S.hookOpen; renderHook(); }
       else if (a === 'copyhook') { const u = document.getElementById('hookurl'); u.select(); try { await navigator.clipboard.writeText(u.value); } catch { document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1500); }
       else if (a === 'dup') { const n = await api(`/sources/${s.id}/duplicate`, 'POST'); S.st.sources.push(n); S.sel = n.id; render(); }
       else if (a === 'regen') { if (confirm('Regenerate this link? The old URL stops working and OBS must be updated.')) { const n = await api(`/sources/${s.id}/regenerate`, 'POST'); s.token = n.token; render(); } }
