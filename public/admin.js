@@ -275,8 +275,8 @@
       else if (a === 'create') { const n = await api('/sources', 'POST', { preset: x }); S.st.sources.push(n); S.sel = n.id; S.menuNew = false; render(); }
       else if (a === 'sel') { S.sel = x; render(); }
       else if (a === 'menu') { S.menu = !S.menu; renderMenu(); }
-      else if (a === 'addlib') { const l = S.st.lib.concat(S.st.extras || []).find(q => q.key === x); s.modules.push(JSON.parse(JSON.stringify(l.module))); fresh(s); S.menu = false; changed(true); }
-      else if (a === 'addmetric') { const m = JSON.parse(JSON.stringify(S.st.templates.metric)); m.label = friendly(x); m.metric = x; s.modules.push(m); fresh(s); S.menu = false; S.q = ''; changed(true); }
+      else if (a === 'addlib') { const l = S.st.lib.concat(S.st.extras || []).find(q => q.key === x); s.modules.push(structuredClone(l.module)); fresh(s); S.menu = false; changed(true); }
+      else if (a === 'addmetric') { const m = structuredClone(S.st.templates.metric); m.label = friendly(x); m.metric = x; s.modules.push(m); fresh(s); S.menu = false; S.q = ''; changed(true); }
       else if (a === 'rm') { s.modules.splice(+x, 1); changed(true); }
       else if (a === 'mv') { const i = +x, j = i + +y; if (j >= 0 && j < s.modules.length) { [s.modules[i], s.modules[j]] = [s.modules[j], s.modules[i]]; changed(true); } }
       else if (a === 'copy') { const u = document.getElementById('u'); u.select(); try { await navigator.clipboard.writeText(u.value); } catch { document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1200); }

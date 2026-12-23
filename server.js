@@ -3,10 +3,10 @@
 //  * receives the JSON that the HC Webhook phone app posts (Health Connect on Android, HealthKit on iOS),
 //  * keeps the readings it needs on disk,
 //  * lets you build several OBS browser-source overlays and serves them.
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
 
 const PORT = +process.env.PORT || 8090;
 const DATA = process.env.DATA_DIR || '/data';
@@ -322,7 +322,7 @@ function overlayData(src, forceDemo) {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 const send = (res, code, body, headers = {}) => { const isObj = typeof body === 'object' && !Buffer.isBuffer(body); res.writeHead(code, { 'Cache-Control': 'no-store', ...(isObj ? { 'Content-Type': 'application/json' } : {}), ...headers }); res.end(isObj ? JSON.stringify(body) : body); };
 const rawBody = (req, max) => new Promise((ok, no) => { let b = ''; req.setEncoding('utf8'); req.on('data', c => { b += c; if (b.length > max) { no(new Error('too large')); req.destroy(); } }); req.on('end', () => ok(b)); req.on('error', no); });
-const body = req => new Promise((ok, no) => { let b = ''; req.on('data', c => { b += c; if (b.length > 1e6) { no(new Error('too large')); req.destroy(); } }); req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch (e) { no(e); } }); });
+const body = async req => JSON.parse(await rawBody(req, 1e6) || '{}');
 function serveFile(res, file) {
   const f = path.normalize(path.join(PUB, file));
   if (!f.startsWith(PUB + path.sep) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) return send(res, 404, 'Not found');
@@ -355,6 +355,7 @@ function connectionStatus() {
 
 // ---------------------------------------------------------------- routes
 const server = http.createServer(async (req, res) => {
+  if (!URL.canParse(req.url, 'http://x')) return send(res, 400, 'Bad request');   // e.g. "//"; new URL would throw outside the try and stop the server
   const u = new URL(req.url, 'http://x');
   const p = u.pathname;
   try {
@@ -440,8 +441,8 @@ const server = http.createServer(async (req, res) => {
         const i = cfg.sources.findIndex(s => s.id === m[1]); if (i < 0) return send(res, 404, { error: 'Not found' });
         const s = cfg.sources[i];
         if (req.method === 'DELETE') { cfg.sources.splice(i, 1); save(); return send(res, 200, { ok: true }); }
-        if (m[2] === 'duplicate') { const c = JSON.parse(JSON.stringify(s)); c.id = uid(); c.token = rnd(10); c.name += ' copy'; c.createdAt = Date.now(); cfg.sources.push(c); save(); return send(res, 200, c); }
-        if (m[2] === 'regenerate') { s.token = rnd(10); save(); return send(res, 200, s); }
+        if (m[2] === 'duplicate' && req.method === 'POST') { const c = structuredClone(s); c.id = uid(); c.token = rnd(10); c.name += ' copy'; c.createdAt = Date.now(); cfg.sources.push(c); save(); return send(res, 200, c); }
+        if (m[2] === 'regenerate' && req.method === 'POST') { s.token = rnd(10); save(); return send(res, 200, s); }
         if (req.method === 'PUT') {
           const b = clean(await body(req));
           if (!validOverlay(b)) return send(res, 400, { error: 'Invalid overlay' });
@@ -462,5 +463,7 @@ const server = http.createServer(async (req, res) => {
 });
 if (require.main === module) {
   server.listen(PORT, () => console.log(`HC Webhook OBS listening on :${PORT}. Webhook path: /hook/<token> (the full address is shown in the web page).`));
+  // As PID 1 in a container node ignores these signals unless handled. A pending save still runs before the process exits.
+  for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => server.close());
 }
 module.exports = { startOfDay, totalOf, makeSession, loggedIn, clean, validOverlay, metricStats, statCache, ingest, store, readItem, server, hookToken };

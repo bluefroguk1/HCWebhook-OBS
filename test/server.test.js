@@ -1,7 +1,9 @@
 // Run with: node --test
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs'), os = require('os'), path = require('path');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hcobs-'));
 process.env.STUDIO_PASSWORD = 'pw';
 process.env.TZ = 'Europe/London';
@@ -184,4 +186,39 @@ test('a full re-sync (several day buckets) replaces totals instead of adding to 
   statCache.clear(); assert.equal(metricStats('steps').sum, 479);
   ingest({ platform: 'ios', steps: [b(30, 0)] });                  // then a normal increment
   statCache.clear(); assert.equal(metricStats('steps').sum, 509);
+});
+
+test('a malformed address gets a 400 and the server keeps running', async () => {
+  await new Promise(r => server.listen(0, r));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  assert.equal((await fetch(base + '//')).status, 400);
+  assert.equal((await fetch(base + '/healthz')).status, 200);
+  await new Promise(r => server.close(r));
+});
+
+test('names survive a character split across chunks, and a link only changes on POST', async () => {
+  await new Promise(r => server.listen(0, r));
+  const { port } = server.address(), base = 'http://127.0.0.1:' + port, headers = { 'Content-Type': 'application/json', Cookie: 'studio=' + makeSession() };
+  const buf = Buffer.from(JSON.stringify({ name: 'Café' })), cut = buf.indexOf(0xc3) + 1;   // in the middle of the é
+  const req = http.request({ port, host: '127.0.0.1', path: '/api/sources', method: 'POST', headers });
+  req.write(buf.subarray(0, cut)); setTimeout(() => req.end(buf.subarray(cut)), 50);
+  const [res] = await once(req, 'response'), s = JSON.parse((await res.toArray()).join(''));
+  assert.equal(s.name, 'Café');
+  assert.equal((await fetch(`${base}/api/sources/${s.id}/regenerate`, { headers })).status, 404);
+  assert.notEqual((await (await fetch(`${base}/api/sources/${s.id}/regenerate`, { method: 'POST', headers, body: '{}' })).json()).token, s.token);
+  await new Promise(r => server.close(r));
+});
+
+test('SIGTERM saves readings that are still waiting to be written', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hcobs-')), port = 20000 + process.pid % 20000;
+  const child = spawn(process.execPath, [path.join(__dirname, '../server.js')], { env: { ...process.env, DATA_DIR: dir, PORT: port, HOOK_TOKEN: 'test-token' } });
+  try {
+    let out = ''; for await (const c of child.stdout.iterator({ destroyOnReturn: false })) { out += c; if (out.includes('listening')) break; }
+    const body = JSON.stringify({ steps: [{ count: 42, start_time: iso(Date.now() - 60000), end_time: iso(Date.now()) }] });
+    assert.equal((await fetch(`http://127.0.0.1:${port}/hook/test-token`, { method: 'POST', body })).status, 200);
+    child.kill('SIGTERM');
+    const [code] = await once(child, 'exit');
+    assert.equal(code, 0);
+    assert.equal(Object.values(JSON.parse(fs.readFileSync(path.join(dir, 'readings.json'))).metrics.steps.recs)[0].v, 42);
+  } finally { child.kill('SIGKILL'); fs.rmSync(dir, { recursive: true, force: true }); }
 });
