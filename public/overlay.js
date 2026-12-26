@@ -49,8 +49,7 @@
         const on = animate && B().numberFlow !== false;
         flow.animated = on;
         if (from != null && on) {
-          // Start from a zero-padded value with the same number of digits (0,000 -> 4,800) so every digit rolls
-          // in place, instead of the number growing in from the left as digits are added.
+          // Zero-pad the start value (0,000 -> 4,800) so digits roll in place instead of the number growing.
           const digits = String(Math.trunc(Math.abs(v))).length;
           flow.format = { ...baseFmt, minimumIntegerDigits: digits };
           flow.update(from);
@@ -110,8 +109,7 @@
   // Lap 2 is the darker overlap drawn over lap 1 once a goal is passed.
   const lapPair = mk => { const lap1 = mk(), lap2 = mk(); lap2.style.filter = 'brightness(.7) drop-shadow(0 0 2px rgba(0,0,0,.55))'; lap2.style.opacity = 0; return [lap1, lap2]; };
 
-  // Bar chart variant of the rings: one horizontal bar per ring. It reuses the same two-lap trick (a darker
-  // overlay bar sweeps over the first once a goal is passed) and the same intro / celebration logic.
+  // Bar chart version of the rings, with the same two laps, intro and celebration.
   function buildBars(m) {
     const sz = m.size || 170, W = Math.round(sz * 1.5), T = Math.min(m.thickness || 15, 14);
     const box = $('div', 'barcol'); box.style.width = W + 'px';

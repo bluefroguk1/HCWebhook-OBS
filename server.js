@@ -33,7 +33,7 @@ const save = () => writeJSON(CFG_FILE, cfg);
 const tzName = () => process.env.TZ || 'UTC';
 
 // ---------------------------------------------------------------- optional sign-in
-// Sign-in is optional: it is only enforced when STUDIO_PASSWORD is set. With it empty the UI is open to anyone who can reach the port.
+// Only enforced when STUDIO_PASSWORD is set.
 let auth = readJSON(AUTH_FILE, null);
 if (!auth || !auth.secret) auth = { secret: rnd(32) };
 if (!auth.hook) { auth.hook = rnd(16); writeJSON(AUTH_FILE, auth); }   // the secret in the webhook address
@@ -41,8 +41,8 @@ const hookToken = () => (process.env.HOOK_TOKEN || '').trim() || auth.hook;
 const studioPassword = () => (process.env.STUDIO_PASSWORD || '').trim();
 const authRequired = () => !!studioPassword();
 console.log(authRequired()
-  ? 'Studio sign-in: enabled (STUDIO_PASSWORD is set).'
-  : 'Studio sign-in: disabled. Anyone who can reach this port can edit overlays. Set STUDIO_PASSWORD to require a password.');
+  ? 'Sign-in: on.'
+  : 'Sign-in: off. Anyone who can reach this port can edit overlays. Set STUDIO_PASSWORD to require a password.');
 
 const hmac = s => crypto.createHmac('sha256', auth.secret + studioPassword()).update(s).digest('hex');
 const safeEq = (a, b) => { const A = Buffer.from(String(a)), B = Buffer.from(String(b)); return A.length === B.length && crypto.timingSafeEqual(A, B); };
@@ -118,10 +118,8 @@ function ingest(payload, meta = {}) {
       const dayBuckets = arr.filter(x => x && ms(x.end_time) - ms(x.start_time) >= 20 * 36e5).length;
       for (const it of arr) {
         const r = readItem(kind, it); if (!r) continue; r.t = now;
-        // The iOS app sends only what is new since its last sync, grouped into a whole-day bucket, so the same
-        // bucket arriving again is an extra amount to add, not a new day total.
-        // A delivery with several day buckets is a full re-sync (the app looks back a few days), so its numbers are
-        // complete day totals and replace what is stored; a single bucket is just the new amount.
+        // iOS: a single whole-day bucket holds only what is new since the last sync, so add it to the stored one.
+        // Several day buckets are a full re-sync with complete totals, so they replace.
         const old = m.recs[r.s + '|' + r.e];
         if (old && p.platform === 'ios' && INCREMENTAL.has(kind) && r.e - r.s >= 20 * 36e5 && dayBuckets < 2) r.v += old.v;
         m.recs[r.s + '|' + r.e] = r; kinds[kind] = (kinds[kind] || 0) + 1; }
@@ -182,9 +180,7 @@ function startOfDay(tz, now = new Date()) {
 const dayIn = (ts, zone) => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(ts)); } catch { return new Date(ts).toISOString().slice(0, 10); } };
 const hourIn = (ts, zone) => { try { return +new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hour12: false }).format(new Date(ts)) % 24; } catch { return new Date(ts).getUTCHours(); } };
 
-// Add up readings without counting anything twice. When readings overlap (the app resends a day with a newer
-// number, or sends a whole-day bucket and smaller ones inside it) the most recently received one wins and the
-// overlapped ones are dropped. Readings that do not overlap add up.
+// Add up readings without counting anything twice: where they overlap, only the most recently received counts.
 function totalOf(recs) {
   if (recs.every(r => r.e === r.s)) return recs.reduce((a, r) => a + r.v, 0);   // single moments, e.g. heart rate: nothing to overlap
   const order = [...recs].sort((a, b) => (b.t || 0) - (a.t || 0) || (b.e - b.s) - (a.e - a.s) || b.v - a.v), taken = [];
@@ -223,8 +219,7 @@ function metricStats(id) {
   return v;
 }
 
-// Curated data library. `id` is the kind of data the phone app sends; a source only shows as available
-// once the app has actually sent it.
+// Data offered in the menu. `id` is the kind the phone app sends; an entry appears once the app has sent it.
 const LIB = [
   { key: 'hr', group: 'Heart', label: 'Heart rate', desc: 'Latest reading, with a sparkline', id: 'heart_rate', agg: 'latest', unit: 'BPM', color: '#ff375f', spark: true },
   { key: 'resting_hr', group: 'Heart', label: 'Resting heart rate', desc: 'Latest resting HR', id: 'resting_heart_rate', agg: 'latest', unit: 'BPM', color: '#ff9f0a' },
@@ -239,7 +234,7 @@ const LIB = [
   { key: 'exercise', group: 'Rings', label: 'Exercise minutes', desc: 'Exercise ring (or time in workouts)', ids: ['ring_exercise', 'exercise_minutes'], agg: 'sum', unit: 'MIN', color: '#a6ff00' },
   { key: 'stand', group: 'Rings', label: 'Stand hours', desc: 'Stand ring hours (or hours with steps)', ids: ['ring_stand', 'steps'], agg: 'hours', unit: 'HRS', color: '#00d4ff' },
   { key: 'workouts', group: 'Activity', label: 'Workouts today', desc: 'Number of logged workouts', id: 'exercise_sessions', agg: 'sum', unit: '', color: '#ff9500' },
-  { key: 'sleep', group: 'Body', label: 'Sleep', desc: 'Time asleep, ending today', id: 'sleep', agg: 'sum', unit: 'H', color: '#5e5ce6', decimals: 1, convert: 'min_to_h' },
+  { key: 'sleep', group: 'Body', label: 'Sleep', desc: 'Time asleep last night', id: 'sleep', agg: 'sum', unit: 'H', color: '#5e5ce6', decimals: 1, convert: 'min_to_h' },
   { key: 'weight', group: 'Body', label: 'Weight', desc: 'Latest weight', id: 'weight', agg: 'latest', unit: 'KG', color: '#ffffff', decimals: 1 },
   { key: 'vo2', group: 'Body', label: 'VO2 max', desc: 'Latest cardio fitness', id: 'vo2_max', agg: 'latest', unit: 'ML/KG/MIN', color: '#32ade6', decimals: 1 },
 ];
@@ -342,13 +337,13 @@ const clean = (o, depth = 0) => { // strip prototype-pollution keys from client 
 };
 
 // ---------------------------------------------------------------- connection status
-// Connected = the phone has sent something. There is nothing to reach out to; the phone calls us.
+// Connected = the phone has sent something.
 const agoText = t => { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 2880 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
 function connectionStatus() {
   const l = store.last;
   return {
     connected: !!l, url: l ? `Last data ${agoText(l.t)}${l.platform ? ' (' + l.platform + ')' : ''}` : '',
-    reason: l ? '' : 'Waiting for the first webhook from HC Webhook. Open the Webhook panel for the address to enter in the app.',
+    reason: l ? '' : 'No data yet. Add the webhook address to the HC Webhook app and run a sync.',
     metrics: available().size, extras: { sync: !!l }, last: l, recent: store.log.slice(0, 5),
   };
 }
@@ -462,7 +457,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 if (require.main === module) {
-  server.listen(PORT, () => console.log(`HC Webhook OBS listening on :${PORT}. Webhook path: /hook/<token> (the full address is shown in the web page).`));
+  server.listen(PORT, () => console.log(`HC Webhook OBS listening on :${PORT}. Open the web page for the webhook address.`));
   // As PID 1 in a container node ignores these signals unless handled. A pending save still runs before the process exits.
   for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => server.close());
 }

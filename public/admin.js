@@ -21,7 +21,7 @@
       <input type="password" id="pw" placeholder="Password" autofocus>
       ${err ? `<div class="note bad">${esc(err)}</div>` : ''}
       <button class="primary">Sign in</button>
-      <div class="dim small">The password is the STUDIO_PASSWORD set in your compose file or .env.</div></form></div>`;
+      <div class="dim small">Set as STUDIO_PASSWORD in your compose file or .env.</div></form></div>`;
     document.getElementById('lf').onsubmit = async e => {
       e.preventDefault();
       try { await api('/login', 'POST', { password: document.getElementById('pw').value }); boot(); } catch (x) { showLogin(x.message); }
@@ -57,7 +57,7 @@
     const t = S.test, show = !(t && t.connected) || S.hookOpen;   // hidden once connected, unless the status is clicked
     if (!show) { el.innerHTML = ''; return; }
     const url = location.origin + S.st.hook.path, rec = (t && t.recent) || [];
-    el.innerHTML = `<h2 style="margin:0 0 8px">Webhook</h2><div class="dim small">In the HC Webhook app, add this as a webhook URL</div>
+    el.innerHTML = `<h2 style="margin:0 0 8px">Webhook</h2><div class="dim small">Add this webhook URL in the HC Webhook app</div>
       <div class="mt" id="hookurl" style="font-family:ui-monospace,monospace;font-size:12px;word-break:break-all;user-select:all;padding:8px 10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px">${esc(url)}</div>
       <button class="small mt" data-a="copyhook">Copy</button>
       <div class="dim small mt">${rec.length ? 'Recent syncs' : 'No sync received yet.'}</div>
@@ -65,7 +65,7 @@
         return `<details class="sync" data-t="${r.t}" ${S.openSync && S.openSync.has(String(r.t)) ? 'open' : ''}><summary>${esc(new Date(r.t).toLocaleTimeString())} <span class="dim">· ${n.toLocaleString()} reading${n === 1 ? '' : 's'} · ${list.length} type${list.length === 1 ? '' : 's'}</span></summary>
           <div class="synclist">${list.map(([k, c]) => `<div><span>${esc(friendly(k))}</span><span class="dim">${c.toLocaleString()}</span></div>`).join('') || '<div class="dim">Nothing readable</div>'}</div></details>`; }).join('')}
       <div class="small mt"><a href="/api/payloads" target="_blank" style="color:inherit">Show last raw payload</a></div>
-      <div class="small mt"><a href="#" data-a="clearreadings" style="color:inherit">${S.clearAsk ? 'Click again to delete all stored readings' : 'Clear stored readings'}</a><div class="dim" style="margin-top:2px">Removes data the app has sent (such as its test samples). Overlays are kept.</div></div><div class="mt"></div>`;
+      <div class="small mt"><a href="#" data-a="clearreadings" style="color:inherit">${S.clearAsk ? 'Click again to delete all stored readings' : 'Clear stored readings'}</a><div class="dim" style="margin-top:2px">Overlays are kept.</div></div><div class="mt"></div>`;
     el.querySelectorAll('details.sync').forEach(d => d.addEventListener('toggle', () => { S.openSync = S.openSync || new Set(); d.open ? S.openSync.add(d.dataset.t) : S.openSync.delete(d.dataset.t); }));
   }
   function renderStatus() {
@@ -107,7 +107,7 @@
   const fColor = (l, p) => `<label class="f"><span>${l}</span><input type="color" data-p="${p}" data-t="s" value="${val(p) || '#ffffff'}"></label>`;
   const fChk = (l, p) => `<label class="chk"><input type="checkbox" data-p="${p}" data-t="b" ${getP(cur(), p) ? 'checked' : ''}>${l}</label>`;
   const fSel = (l, p, opts) => `<label class="f"><span>${l}</span><select data-p="${p}" data-t="s">${opts.map(([v, n]) => `<option value="${v}" ${String(getP(cur(), p)) === String(v) ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`;
-  const AGG = [['latest', 'Latest value'], ['sum', 'Total today'], ['hours', 'Hours with activity today'], ['avg', 'Average today'], ['min', 'Minimum today'], ['max', 'Maximum today']];
+  const AGG = [['latest', 'Latest value'], ['sum', 'Total today'], ['hours', 'Hours with activity today'], ['avg', 'Average, last 24 h'], ['min', 'Lowest, last 24 h'], ['max', 'Highest, last 24 h']];
   const CONV = [['auto', 'Auto'], ['none', 'None'], ['kj_to_kcal', 'kJ → kcal'], ['s_to_min', 'seconds → min'], ['m_to_km', 'm → km'], ['min_to_h', 'min → hours']];
 
   // Data source picker shows friendly names; the metric id stays the stored value.
@@ -124,7 +124,6 @@
     return `<label class="f"><span>${label}</span><select data-p="${p}" data-t="s">${opts.map(([v, n]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`;
   }
 
-  // Card colour; a fully transparent card is the Transparency slider at 100%.
   const fCard = () => fColor('Card colour', 'style.bg');
   // Transparency is the inverse of the stored card opacity.
   const fTrans = () => { const t = Math.round((1 - (getP(cur(), 'style.bgOpacity') ?? 0.72)) * 100);
@@ -157,7 +156,7 @@
           return `<div class="ringrow"><input type="checkbox" data-p="${p}.enabled" data-t="b" ${r.enabled !== false ? 'checked' : ''}>
             ${fText('Label', p + '.label')}${srcSelect('Data source', p + '.metric', r.guess)}${fColor('Colour', p + '.color')}
             <div class="grid3" style="grid-column:2/-1">${fSel('Measure', p + '.agg', AGG)}${fNum('Goal', p + '.goal', 1, 100000)}${fText('Unit', p + '.unit')}</div></div>`; }).join('')}</div>
-        <div class="checks">${m.display === 'bars' ? '' : fChk('Caption under rings', base + '.caption.enabled')}${fChk('Show goal', base + '.caption.showGoal')}${fChk('Use goals from Health data when sent', base + '.autoGoal')}${fChk('Celebrate when all rings close', 'behavior.celebrate')}</div></div>`;
+        <div class="checks">${m.display === 'bars' ? '' : fChk('Caption under rings', base + '.caption.enabled')}${fChk('Show goal', base + '.caption.showGoal')}${fChk('Use goals from Apple Watch', base + '.autoGoal')}${fChk('Celebrate when all rings close', 'behavior.celebrate')}</div></div>`;
     }
     if (m.type === 'text') {
       return `<div class="mod ${m.enabled === false ? 'off' : ''}">${head(esc(m.label || 'Text'))}
@@ -197,7 +196,7 @@
       S.q = inp.value; const q = S.q.trim().toLowerCase();
       const its = menuItems().filter(i => !q || (i.name + ' ' + i.desc).toLowerCase().includes(q));
       box.innerHTML = its.map(i => `<div class="opt" data-a="${esc(i.a)}"><span>${esc(i.name)}${i.desc ? `<br><span class="dim small">${esc(i.desc)}</span>` : ''}</span></div>`).join('')
-        || `<div class="dim small" style="padding:8px">${S.test && S.test.connected ? 'No matching data.' : 'Nothing received yet. Send a sync from the app first.'}</div>`;
+        || `<div class="dim small" style="padding:8px">${S.test && S.test.connected ? 'No matching data.' : 'Nothing received yet. Run a sync in the app.'}</div>`;
     };
     inp.oninput = fill; fill(); inp.focus();
   }
@@ -211,10 +210,9 @@
       el.innerHTML = `<div class="top"><h1>Live preview</h1></div>
         <div class="stage checker" id="stage"><iframe id="pf" src="/o/${s.token}?preview=1" width="${S.size.w}" height="${S.size.h}"></iframe></div>
         <div class="row mt"><label class="sw"><input type="checkbox" id="demo" ${S.demo ? 'checked' : ''}><i></i><span>Use sample data in preview</span></label></div>
-        <div class="mt">${fChk('Replay animations when the overlay becomes active in OBS', 'behavior.replayOnActive')}</div>
+        <div class="mt">${fChk('Replay animations when shown in OBS', 'behavior.replayOnActive')}</div>
         <h2 class="mt">Browser source URL</h2><div class="urlbox"><input type="text" id="u" readonly value="${esc(url)}"><button data-a="copy">Copy</button><button data-a="regen">New link</button></div>
-        <div class="note">Width <b id="osw">${S.size.w}px</b> and Height <b id="osh">${S.size.h}px</b><br>
-        Tick <i>Refresh browser when scene becomes active</i> to replay the intro animation each time the scene appears.</div>`;
+        <div class="note">In OBS, set Width to <b id="osw">${S.size.w}px</b> and Height to <b id="osh">${S.size.h}px</b>.</div>`;
       el.onclick = onClick; el.oninput = onInput; el.onchange = onInput;
       document.getElementById('demo').onchange = e => { S.demo = e.target.checked; postPreview({ t: 'demo', on: S.demo }); };
       document.getElementById('pf').onload = () => setTimeout(() => { pushConfig(); if (S.demo) postPreview({ t: 'demo', on: true }); }, 120);
@@ -284,8 +282,8 @@
       else if (a === 'togglehook') { S.hookOpen = !S.hookOpen; renderHook(); }
       else if (a === 'copyhook') { const t = document.getElementById('hookurl').textContent; try { await navigator.clipboard.writeText(t); } catch { const r = document.createRange(); r.selectNodeContents(document.getElementById('hookurl')); const q = getSelection(); q.removeAllRanges(); q.addRange(r); document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1500); }
       else if (a === 'dup') { const n = await api(`/sources/${s.id}/duplicate`, 'POST'); S.st.sources.push(n); S.sel = n.id; render(); }
-      else if (a === 'regen') { if (confirm('Regenerate this link? The old URL stops working and OBS must be updated.')) { const n = await api(`/sources/${s.id}/regenerate`, 'POST'); s.token = n.token; render(); } }
-      else if (a === 'del') { if (confirm(`Delete "${s.name}"? OBS browser sources using its URL will go blank.`)) { await api('/sources/' + s.id, 'DELETE'); S.st.sources = S.st.sources.filter(q => q.id !== s.id); S.sel = S.st.sources[0] && S.st.sources[0].id; render(); } }
+      else if (a === 'regen') { if (confirm('Create a new link? The current one will stop working, so you will need to update OBS.')) { const n = await api(`/sources/${s.id}/regenerate`, 'POST'); s.token = n.token; render(); } }
+      else if (a === 'del') { if (confirm(`Delete "${s.name}"? It will go blank in OBS.`)) { await api('/sources/' + s.id, 'DELETE'); S.st.sources = S.st.sources.filter(q => q.id !== s.id); S.sel = S.st.sources[0] && S.st.sources[0].id; render(); } }
     } catch (err) { if (err.message !== 'signed out') alert(err.message); }
   }
   const fresh = s => { s.modules.forEach(m => { if (!m.id) m.id = Math.random().toString(16).slice(2, 10); }); };
