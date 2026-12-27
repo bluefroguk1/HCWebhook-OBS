@@ -3,11 +3,37 @@
 <head>
 <meta charset="utf-8">
 <title>HC Webhook OBS</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/admin.css">
 </head>
 <body>
-<div id="app"></div>
+<main>
+  <header class="card"><h1>HC Webhook OBS</h1><div class="tools">
+    <button id="status" class="pill"></button>
+    <button id="cog" aria-label="Settings" title="Settings"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37c1 .608 2.296.07 2.572-1.065M9 12a3 3 0 1 0 6 0a3 3 0 0 0-6 0"/></svg></button>
+  </div></header>
+  <div class="shell">
+    <section class="card" id="side" aria-label="Overlays"></section>
+    <section class="card" id="editor" aria-label="Editor"></section>
+    <section class="card" id="preview" aria-label="Preview"></section>
+  </div>
+</main>
+<dialog id="settings" aria-labelledby="settings-title">
+  <div class="top"><h1 id="settings-title">Settings</h1><button id="close">Close</button></div>
+  <h2 id="hook-title">Webhook address</h2>
+  <p>Add this as a webhook URL in the HC Webhook app. Keep it private: anyone who has it can send data to your overlays.</p>
+  <input type="text" id="hookurl" readonly aria-labelledby="hook-title">
+  <div class="row"><button data-a="copyhook">Copy address</button><button data-a="newhook">Regenerate address</button></div>
+  <h2>Recent syncs</h2>
+  <div id="syncs"></div>
+  <h2>Stored readings</h2>
+  <p>Deleting your readings keeps your overlays.</p>
+  <div class="row"><a class="button" href="/api/payloads" target="_blank">Show last raw payload</a><button data-a="clearreadings">Delete readings</button></div>
+  <h2>Twitch account</h2>
+  <p>Logged in as <strong id="login"></strong>.</p>
+  <div class="row"><button data-a="logout">Log out</button></div>
+  <p id="settings-error" role="alert"></p>
+</dialog>
 <script src="/admin.js"></script>
 </body>
 </html>

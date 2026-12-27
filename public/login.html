@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HC Webhook OBS</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; padding: 20vh 12px 0; background: light-dark(#f2f2f2, #161616); color: light-dark(#191919, #efefef); font: 1rem/1.5 system-ui, sans-serif; }
+  main { max-width: 360px; margin: auto; padding: 24px; text-align: center; background: light-dark(#fff, #212121); border-radius: 16px; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  p { margin: 0 0 20px; }
+  a { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; border-radius: 8px; background: #6441a5; color: #fff; font-weight: 600; text-decoration: none; }
+  a:hover { background: #503484; }
+  a:focus-visible { outline: 3px solid light-dark(#185fa5, #85b7eb); outline-offset: 3px; }
+  #error { color: light-dark(#a32d2d, #f7a1a1); }
+  #error:empty { display: none; }
+</style>
+<main>
+  <h1>HC Webhook OBS</h1>
+  <p>Show your health data on stream.</p>
+  <p id="error" role="alert"></p>
+  <a id="go" href="/auth/login"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5v11a1 1 0 0 0 1 1h2v4l4-4h5.584c.266 0 .52-.105.707-.293l2.415-2.414c.187-.188.293-.442.293-.708v-8.585a1 1 0 0 0-1-1h-14a1 1 0 0 0-1 1zM16 8v4M12 8v4"/></svg><span id="label">Log in with Twitch</span></a>
+</main>
+<script>
+  const error = new URLSearchParams(location.search).get('error');
+  document.getElementById('error').textContent = {
+    failed: 'Twitch login didn’t work. Try again.',
+    cancelled: 'Login was cancelled.',
+    'not-allowed': 'That Twitch account isn’t allowed to use this. Ask the person who runs it to add you.',
+  }[error] ?? '';
+  if (error === 'not-allowed') {
+    document.getElementById('go').href = '/auth/login?switch';
+    document.getElementById('label').textContent = 'Use a different account';
+  }
+</script>
+</html>

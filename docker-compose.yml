@@ -1,18 +1,32 @@
 # HC Webhook OBS: health data from your phone as OBS overlays.
-# Run `docker compose up -d`, then open http://<this-machine>:8091.
+# Put your settings in .env (see .env.example), then run: docker compose --profile tunnel up -d
 services:
   studio:
     image: ghcr.io/bluefroguk1/hcwebhook-obs:${STUDIO_VERSION:-latest}
     container_name: hcwebhook-obs
     restart: unless-stopped
     environment:
+      PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL in .env}
+      TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:?Set TWITCH_CLIENT_ID in .env}
+      TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:?Set TWITCH_CLIENT_SECRET in .env}
+      ALLOWED_USERS: ${ALLOWED_USERS:?Set ALLOWED_USERS in .env}
       TZ: ${TZ:-Europe/London}                # decides when "today" starts
-      HOOK_TOKEN: ${HOOK_TOKEN:-}             # secret in the webhook address; empty = generated
-      STUDIO_PASSWORD: ${STUDIO_PASSWORD:-}   # password for the web page; empty = no sign-in
+      HOOK_TOKEN: ${HOOK_TOKEN:-}             # only read when upgrading from a version without accounts
     volumes:
       - studio_data:/data
     ports:
       - "${STUDIO_PORT:-8091}:8090"
+
+  # Puts the app online with HTTPS. Started with: docker compose --profile tunnel up -d
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    depends_on:
+      - studio
 
 volumes:
   studio_data:

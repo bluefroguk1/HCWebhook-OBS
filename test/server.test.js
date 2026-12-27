@@ -5,26 +5,40 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hcobs-'));
-process.env.STUDIO_PASSWORD = 'pw';
+Object.assign(process.env, { PUBLIC_URL: 'https://health.example', TWITCH_CLIENT_ID: 'client', TWITCH_CLIENT_SECRET: 'secret', ALLOWED_USERS: 'Streamer, other' });
 process.env.TZ = 'Europe/London';
-const { startOfDay, totalOf, makeSession, loggedIn, clean, validOverlay, metricStats, statCache, ingest, store, readItem, server, hookToken } = require('../server.js');
+const S = require('../server.js');
+const { startOfDay, totalOf, clean, validOverlay, readItem, server, config, users, openUser, userIdOf } = S;
 
 const iso = ms => new Date(ms).toISOString();
+const me = openUser(userIdOf('id-streamer')), { store, statCache } = me;
+const ingest = p => S.ingest(me, p), metricStats = id => S.metricStats(me, id), hookToken = () => me.cfg.hook;
 const reset = () => { for (const k of Object.keys(store.metrics)) delete store.metrics[k]; for (const d of Object.keys(store.rings)) delete store.rings[d]; for (const k of Object.keys(store.seen)) delete store.seen[k]; store.last = null; statCache.clear(); };
+
+// Stands in for Twitch. The code it accepts is the username to log in as.
+const twitch = http.createServer(async (req, res) => {
+  const form = new URLSearchParams((await req.toArray()).join(''));
+  const reply = (status, data) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+  if (req.url === '/oauth2/token') return form.get('client_secret') === 'secret' && form.get('redirect_uri') === 'https://health.example/auth/callback' && form.get('code') !== 'bad' ? reply(200, { access_token: form.get('code') }) : reply(400, {});
+  const login = req.headers.authorization.replace('OAuth ', '');
+  return reply(200, { client_id: 'client', login, user_id: 'id-' + login });
+});
+test.before(async () => { await new Promise(r => twitch.listen(0, '127.0.0.1', r)); config.twitchUrl = 'http://127.0.0.1:' + twitch.address().port; });
+test.after(() => { for (const s of [twitch, server]) { s.closeAllConnections(); s.close(); } });
+async function login(base, code, forcedState) {
+  const cookieOf = (res, name) => res.headers.getSetCookie().find(c => c.startsWith(name + '='));
+  const begin = await fetch(base + '/auth/login', { redirect: 'manual' });
+  const state = forcedState ?? new URL(begin.headers.get('location')).searchParams.get('state');
+  const res = await fetch(`${base}/auth/callback?${new URLSearchParams({ state, code })}`, { redirect: 'manual', headers: { Cookie: cookieOf(begin, 'login').split(';')[0] } });
+  const raw = cookieOf(res, 'session');
+  return { to: res.headers.get('location'), raw, cookie: raw && raw.split(';')[0] };
+}
+
 
 test('startOfDay is local midnight, also on a clock-change day', () => {
   assert.equal(startOfDay('Europe/London', new Date('2026-03-29T12:00:00Z')).toISOString(), '2026-03-29T00:00:00.000Z');
   assert.equal(startOfDay('Europe/London', new Date('2026-07-01T12:00:00Z')).toISOString(), '2026-06-30T23:00:00.000Z');
   assert.equal(startOfDay('Not/AZone', new Date('2026-06-15T15:00:00Z')).toISOString(), '2026-06-15T00:00:00.000Z');
-});
-
-test('session cookie: valid is accepted, tampered or expired is not', () => {
-  const req = c => ({ headers: { cookie: c } });
-  const good = makeSession();
-  assert.equal(loggedIn(req('studio=' + good)), true);
-  assert.equal(loggedIn(req('studio=' + good.slice(0, -1) + (good.endsWith('0') ? '1' : '0'))), false);
-  assert.equal(loggedIn(req('studio=1.abc')), false);
-  assert.equal(loggedIn(req('')), false);
 });
 
 test('clean strips prototype keys and limits depth and string length', () => {
@@ -173,7 +187,8 @@ test('the same delivery sent twice is counted once, and a total can be corrected
   await post(); const again = await post();
   assert.equal(again.duplicate, true);
   statCache.clear(); assert.equal(metricStats('steps').sum, 100);
-  const fix = await fetch(base + '/api/adjust', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: 'studio=' + makeSession() }, body: JSON.stringify({ kind: 'steps', add: 25 }) }).then(r => r.json());
+  const { cookie } = await login(base, 'streamer');
+  const fix = await fetch(base + '/api/adjust', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ kind: 'steps', add: 25 }) }).then(r => r.json());
   assert.equal(fix.total, 125);
   await new Promise(r => server.close(r));
 });
@@ -198,7 +213,7 @@ test('a malformed address gets a 400 and the server keeps running', async () => 
 
 test('names survive a character split across chunks, and a link only changes on POST', async () => {
   await new Promise(r => server.listen(0, r));
-  const { port } = server.address(), base = 'http://127.0.0.1:' + port, headers = { 'Content-Type': 'application/json', Cookie: 'studio=' + makeSession() };
+  const { port } = server.address(), base = 'http://127.0.0.1:' + port, headers = { 'Content-Type': 'application/json', Cookie: (await login(base, 'streamer')).cookie };
   const buf = Buffer.from(JSON.stringify({ name: 'Café' })), cut = buf.indexOf(0xc3) + 1;   // in the middle of the é
   const req = http.request({ port, host: '127.0.0.1', path: '/api/sources', method: 'POST', headers });
   req.write(buf.subarray(0, cut)); setTimeout(() => req.end(buf.subarray(cut)), 50);
@@ -209,16 +224,85 @@ test('names survive a character split across chunks, and a link only changes on 
   await new Promise(r => server.close(r));
 });
 
-test('SIGTERM saves readings that are still waiting to be written', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hcobs-')), port = 20000 + process.pid % 20000;
-  const child = spawn(process.execPath, [path.join(__dirname, '../server.js')], { env: { ...process.env, DATA_DIR: dir, PORT: port, HOOK_TOKEN: 'test-token' } });
-  try {
-    let out = ''; for await (const c of child.stdout.iterator({ destroyOnReturn: false })) { out += c; if (out.includes('listening')) break; }
-    const body = JSON.stringify({ steps: [{ count: 42, start_time: iso(Date.now() - 60000), end_time: iso(Date.now()) }] });
-    assert.equal((await fetch(`http://127.0.0.1:${port}/hook/test-token`, { method: 'POST', body })).status, 200);
-    child.kill('SIGTERM');
-    const [code] = await once(child, 'exit');
-    assert.equal(code, 0);
-    assert.equal(Object.values(JSON.parse(fs.readFileSync(path.join(dir, 'readings.json'))).metrics.steps.recs)[0].v, 42);
-  } finally { child.kill('SIGKILL'); fs.rmSync(dir, { recursive: true, force: true }); }
+test('only allowed Twitch accounts can log in, and only from a login they started', async () => {
+  await new Promise(r => server.listen(0, r));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const state = cookie => fetch(base + '/api/state', { headers: cookie ? { Cookie: cookie } : {} });
+  const ok = await login(base, 'streamer');
+  assert.equal(ok.to, '/');
+  assert.match(ok.raw, /HttpOnly; SameSite=Lax; Path=\/; Max-Age=7776000; Secure/);
+  assert.equal((await (await state(ok.cookie)).json()).login, 'streamer');
+  assert.equal((await login(base, 'stranger')).to, '/?error=not-allowed');
+  assert.equal((await login(base, 'bad')).to, '/?error=failed');
+  const forged = await login(base, 'streamer', '0'.repeat(32));
+  assert.equal(forged.to, '/?error=failed'); assert.equal(forged.cookie, undefined);
+  assert.equal((await state()).status, 401);
+  assert.equal((await state('session=' + '0'.repeat(32))).status, 401);
+  assert.match(await (await fetch(base + '/')).text(), /Log in with Twitch/);
+  config.allowedUsers.shift();   // removed from the list: signed out at once
+  assert.equal((await state(ok.cookie)).status, 401);
+  config.allowedUsers.unshift('streamer');
+  await fetch(base + '/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: ok.cookie }, body: '{}' });
+  assert.equal((await state(ok.cookie)).status, 401);
+  await new Promise(r => server.close(r));
+});
+
+test('each account has its own overlays, readings and webhook address', async () => {
+  reset();
+  await new Promise(r => server.listen(0, r));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const as = async who => { const { cookie } = await login(base, who); return async (p, method = 'GET', body = '{}') => { const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', Cookie: cookie }, ...(method === 'GET' ? {} : { body }) }); return { status: r.status, json: await r.json() }; }; };
+  const a = await as('streamer'), b = await as('other');
+  const mine = (await a('/api/sources', 'POST', '{"preset":"steps"}')).json, theirs = (await b('/api/sources', 'POST', '{"preset":"steps"}')).json;
+  assert.deepEqual((await b('/api/state')).json.sources.map(s => s.id), [theirs.id]);
+  assert.equal((await b('/api/sources/' + mine.id, 'PUT', '{"name":"x"}')).status, 404);
+  assert.equal((await b('/api/sources/' + mine.id, 'DELETE')).status, 404);
+
+  const hook = (await b('/api/state')).json.hook.path;
+  const send = path => fetch(base + path, { method: 'POST', body: JSON.stringify({ steps: [{ count: 77, start_time: iso(Date.now() - 1000), end_time: iso(Date.now()) }] }) });
+  assert.equal((await send(hook)).status, 200);
+  assert.equal((await (await fetch(`${base}/o/${theirs.token}/data`)).json()).ok, true);
+  assert.equal((await (await fetch(`${base}/o/${mine.token}/data`)).json()).error, 'waiting');
+  assert.deepEqual((await a('/api/payloads')).json.payloads.filter(p => (p.body || '').includes('77')), []);
+
+  await b('/api/hook', 'POST');   // a regenerated address replaces the old one
+  assert.equal((await send(hook)).status, 401);
+  await new Promise(r => server.close(r));
+});
+
+// Runs the real server on its own folder, which holds the data of a version from before accounts existed.
+async function runOld(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hcobs-')), port = 20000 + Math.floor(Math.random() * 20000), put = (f, o) => fs.writeFileSync(path.join(dir, f), JSON.stringify(o));
+  put('auth.json', { secret: 'x', hook: 'old-secret' });
+  put('config.json', { sources: [{ id: 'aaaaaaaa', token: 'b'.repeat(20), name: 'Old', style: {}, behavior: {}, modules: [] }] });
+  put('readings.json', { last: { t: Date.now(), platform: 'ios', kinds: {} } });
+  const child = spawn(process.execPath, [path.join(__dirname, '../server.js')], { env: { ...process.env, DATA_DIR: dir, PORT: port, HOOK_TOKEN: '' } });
+  t.after(() => { child.kill('SIGKILL'); fs.rmSync(dir, { recursive: true, force: true }); });
+  let out = ''; for await (const c of child.stdout.iterator({ destroyOnReturn: false })) { out += c; if (out.includes('listening')) break; }
+  return { child, dir, base: 'http://127.0.0.1:' + port };
+}
+
+test('after an upgrade old links keep working, and SIGTERM saves readings that are still waiting to be written', async t => {
+  const { child, dir, base } = await runOld(t);
+  assert.equal((await (await fetch(`${base}/o/${'b'.repeat(20)}/config`)).json()).name, 'Old');
+  const body = JSON.stringify({ steps: [{ count: 42, start_time: iso(Date.now() - 60000), end_time: iso(Date.now()) }] });
+  assert.equal((await fetch(base + '/hook/old-secret', { method: 'POST', body })).status, 200);
+  child.kill('SIGTERM');
+  assert.equal((await once(child, 'exit'))[0], 0);
+  assert.equal(Object.values(JSON.parse(fs.readFileSync(path.join(dir, 'users/legacy/readings.json'))).metrics.steps.recs)[0].v, 42);
+});
+
+test('data from before accounts goes to the first allowed user, and to nobody else', async () => {
+  await new Promise(r => server.listen(0, r));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const old = openUser('legacy'); old.cfg.sources.push({ id: 'aaaaaaaa', token: 'c'.repeat(20), name: 'Old', modules: [] });
+  config.allowedUsers.unshift('first');
+  await login(base, 'other');
+  assert.equal(users.get('legacy'), old);
+  await login(base, 'first');
+  assert.equal(users.get(userIdOf('id-first')), old);
+  assert.equal(users.has('legacy'), false);
+  assert.ok(fs.existsSync(path.join(process.env.DATA_DIR, 'users', userIdOf('id-first'), 'config.json')));
+  config.allowedUsers.shift();
+  await new Promise(r => server.close(r));
 });

@@ -1,38 +1,21 @@
 (() => {
   'use strict';
-  const app = document.getElementById('app');
+  const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const api = async (path, method = 'GET', body) => {
     const r = await fetch('/api' + path, { method, headers: method !== 'GET' ? { 'Content-Type': 'application/json' } : {}, body: method !== 'GET' ? JSON.stringify(body || {}) : undefined });
     const j = await r.json().catch(() => ({}));
-    if (r.status === 401 && path !== '/login') { showLogin(); throw new Error('signed out'); }
+    if (r.status === 401) { location.href = '/'; throw new Error('signed out'); }
     if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
     return j;
   };
-  const S = { st: null, info: { metrics: [], guesses: {} }, sel: null, demo: false, menu: false, size: { w: 400, h: 200 }, test: null, saveT: {}, saveErr: null, cfgT: null };
+  const S = { st: null, info: { metrics: [], guesses: {} }, sel: null, demo: false, menu: false, size: { w: 400, h: 200 }, test: null, saveT: {}, saveErr: null, cfgT: null, openSync: new Set() };
   const cur = () => S.st.sources.find(s => s.id === S.sel);
   const getP = (o, p) => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
   const setP = (o, p, v) => { const k = p.split('.'); let t = o; for (let i = 0; i < k.length - 1; i++) t = t[k[i]]; t[k[k.length - 1]] = v; };
 
-  // ------------------------------------------------------------ login
-  function showLogin(err) {
-    app.innerHTML = `<div class="center"><form class="card login" id="lf"><h1>HC Webhook OBS</h1>
-      <div class="dim small">Sign in to manage your overlays.</div>
-      <input type="password" id="pw" placeholder="Password" autofocus>
-      ${err ? `<div class="note bad">${esc(err)}</div>` : ''}
-      <button class="primary">Sign in</button>
-      <div class="dim small">Set as STUDIO_PASSWORD in your compose file or .env.</div></form></div>`;
-    document.getElementById('lf').onsubmit = async e => {
-      e.preventDefault();
-      try { await api('/login', 'POST', { password: document.getElementById('pw').value }); boot(); } catch (x) { showLogin(x.message); }
-    };
-  }
-
   // ------------------------------------------------------------ boot / data
   async function boot() {
-    const s = await api('/session').catch(() => ({}));
-    S.auth = !!s.authRequired;
-    if (!s.loggedIn) return showLogin();
     await reload();
     if (!S.sel && S.st.sources[0]) S.sel = S.st.sources[0].id;
     render();
@@ -52,27 +35,23 @@
       if (before !== S.info.metrics.map(m => m.id).join()) renderTab();   // names become available
     } catch (e) { if (e.message !== 'signed out') { S.test = { connected: false, reason: e.message }; renderStatus(); } }
   }
-  function renderHook() {
-    const el = document.getElementById('hook'); if (!el || !S.st.hook) return;
-    const t = S.test, show = !(t && t.connected) || S.hookOpen;   // hidden once connected, unless the status is clicked
-    if (!show) { el.innerHTML = ''; return; }
-    const url = location.origin + S.st.hook.path, rec = (t && t.recent) || [];
-    el.innerHTML = `<h2 style="margin:0 0 8px">Webhook</h2><div class="dim small">Add this webhook URL in the HC Webhook app</div>
-      <div class="mt" id="hookurl" style="font-family:ui-monospace,monospace;font-size:12px;word-break:break-all;user-select:all;padding:8px 10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px">${esc(url)}</div>
-      <button class="small mt" data-a="copyhook">Copy</button>
-      <div class="dim small mt">${rec.length ? 'Recent syncs' : 'No sync received yet.'}</div>
-      ${rec.map(r => { const n = Object.values(r.kinds || {}).reduce((x, y) => x + y, 0), list = Object.entries(r.kinds || {}).sort((x, y) => y[1] - x[1]);
-        return `<details class="sync" data-t="${r.t}" ${S.openSync && S.openSync.has(String(r.t)) ? 'open' : ''}><summary>${esc(new Date(r.t).toLocaleTimeString())} <span class="dim">· ${n.toLocaleString()} reading${n === 1 ? '' : 's'} · ${list.length} type${list.length === 1 ? '' : 's'}</span></summary>
-          <div class="synclist">${list.map(([k, c]) => `<div><span>${esc(friendly(k))}</span><span class="dim">${c.toLocaleString()}</span></div>`).join('') || '<div class="dim">Nothing readable</div>'}</div></details>`; }).join('')}
-      <div class="small mt"><a href="/api/payloads" target="_blank" style="color:inherit">Show last raw payload</a></div>
-      <div class="small mt"><a href="#" data-a="clearreadings" style="color:inherit">${S.clearAsk ? 'Click again to delete all stored readings' : 'Clear stored readings'}</a><div class="dim" style="margin-top:2px">Overlays are kept.</div></div><div class="mt"></div>`;
-    el.querySelectorAll('details.sync').forEach(d => d.addEventListener('toggle', () => { S.openSync = S.openSync || new Set(); d.open ? S.openSync.add(d.dataset.t) : S.openSync.delete(d.dataset.t); }));
+  function renderSyncs() {
+    const rec = (S.test && S.test.recent) || [];
+    $('syncs').innerHTML = rec.map(r => { const n = Object.values(r.kinds || {}).reduce((x, y) => x + y, 0), list = Object.entries(r.kinds || {}).sort((x, y) => y[1] - x[1]);
+      return `<details class="sync" data-t="${r.t}" ${S.openSync.has(String(r.t)) ? 'open' : ''}><summary>${esc(new Date(r.t).toLocaleTimeString())} <span class="dim">· ${n.toLocaleString()} reading${n === 1 ? '' : 's'} · ${list.length} type${list.length === 1 ? '' : 's'}</span></summary>
+        <div class="synclist">${list.map(([k, c]) => `<div><span>${esc(friendly(k))}</span><span class="dim">${c.toLocaleString()}</span></div>`).join('') || '<div class="dim">Nothing readable</div>'}</div></details>`; }).join('') || '<p>No sync received yet.</p>';
+    $('syncs').querySelectorAll('details').forEach(d => d.addEventListener('toggle', () => { d.open ? S.openSync.add(d.dataset.t) : S.openSync.delete(d.dataset.t); }));
   }
   function renderStatus() {
-    const el = document.getElementById('status'); if (!el) return;
-    const t = S.test;
-    const [cls, txt, tip] = S.saveErr && S.saveErr.id === S.sel ? ['bad', 'Not saved', S.saveErr.msg] : !t ? ['', 'Checking…', ''] : t.connected ? ['ok', 'Receiving', t.url || ''] : ['bad', 'Not connected', t.reason || ''];
-    el.title = tip; el.innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}`; renderHook();
+    const t = S.test, el = $('status');
+    const [cls, txt, tip] = S.saveErr && S.saveErr.id === S.sel ? ['bad', 'Not saved', S.saveErr.msg] : !t ? ['', 'Checking…', ''] : t.connected ? ['ok', 'Receiving', t.url || ''] : ['bad', 'No data yet', t.reason || ''];
+    el.title = tip; el.innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}`;
+    const w = $('warn'); if (w) w.textContent = S.saveErr && S.saveErr.id === S.sel ? 'Not saved: ' + S.saveErr.msg : t && !t.connected ? t.reason : '';
+    renderSyncs();
+  }
+  function openSettings() {
+    $('hookurl').value = location.origin + S.st.hook.path; $('login').textContent = S.st.login; $('settings-error').textContent = '';
+    $('settings').showModal();
   }
   const humanise = id => { const t = String(id).split('.').slice(-1)[0].replace(/_/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
   const friendly = id => { if (!id) return ''; const m = S.info.metrics.find(x => x.id === id); return m && m.label ? m.label : humanise(id); };
@@ -80,25 +59,21 @@
   // ------------------------------------------------------------ layout
   function render() {
     if (!S.st) return;
-    app.innerHTML = `<div class="shell">
-      <div class="col" id="side"></div><div class="col" id="editor"></div><div class="col preview" id="preview"></div></div>`;
     renderSide(); renderEditor(); renderPreview(true);
   }
 
   function renderSide() {
     const el = document.getElementById('side');
-    el.innerHTML = `<div class="top"><div class="row" style="gap:8px;flex-wrap:nowrap;white-space:nowrap"><h1 style="font-size:15px;margin:0">HC Webhook OBS</h1><span class="pill" id="status" data-a="togglehook" style="cursor:pointer"></span></div>${S.auth ? '<button class="small" data-a="logout">Sign out</button>' : ''}</div>
-      <div id="hook"></div>
-      <div class="row spread"><h2 style="margin:0">Overlays</h2><button class="small primary" data-a="newmenu">+ New</button></div>
+    el.innerHTML = `<div class="top"><h2>Overlays</h2><button data-a="newmenu" aria-expanded="${!!S.menuNew}">New</button></div>
       <div id="newmenu"></div>
-      <div class="mt">${S.st.sources.map(s => `<div class="src ${s.id === S.sel ? 'sel' : ''}" data-a="sel:${s.id}"><div><div>${esc(s.name)}</div>
-        <div class="dim small">${esc(s.modules.filter(m => m.enabled !== false).map(m => m.type === 'rings' ? 'Rings' : (m.label || 'Metric')).join(' · ') || 'Empty')}</div></div></div>`).join('') || '<div class="dim small">No overlays yet. Create one with + New.</div>'}</div>`;
-    renderStatus(); renderNewMenu(); renderHook();
-    el.onclick = onClick;
+      <p id="warn" role="status"></p>
+      <div>${S.st.sources.map(s => `<button class="src" aria-pressed="${s.id === S.sel}" data-a="sel:${s.id}">${esc(s.name)}
+        <span class="dim small">${esc(s.modules.filter(m => m.enabled !== false).map(m => m.type === 'rings' ? 'Rings' : (m.label || 'Metric')).join(' · ') || 'Empty')}</span></button>`).join('') || '<p class="dim">No overlays yet. Choose New to make one.</p>'}</div>`;
+    renderStatus(); renderNewMenu();
   }
   function renderNewMenu() {
     const el = document.getElementById('newmenu'); if (!el) return;
-    el.innerHTML = S.menuNew ? `<div class="menu">${Object.entries(S.st.presets).map(([k, n]) => `<div class="opt" data-a="create:${k}"><span>${esc(n)}</span></div>`).join('')}</div>` : '';
+    el.innerHTML = S.menuNew ? `<div class="menu">${Object.entries(S.st.presets).map(([k, n]) => `<button class="opt" data-a="create:${k}">${esc(n)}</button>`).join('')}</div>` : '';
   }
   // ------------------------------------------------------------ editor
   const val = (p, o) => esc(getP(o || cur(), p) ?? '');
@@ -131,9 +106,9 @@
 
   function renderEditor() {
     const el = document.getElementById('editor'), s = cur();
-    if (!s) { el.innerHTML = '<div class="dim" style="padding:30px">Create an overlay to get started.</div>'; return; }
-    el.innerHTML = `<div class="top"><input type="text" data-p="name" data-t="s" value="${esc(s.name)}" style="font-weight:600;font-size:15px"></div><div id="tabbody"></div>`;
-    renderTab(); el.onclick = onClick; el.oninput = onInput; el.onchange = onInput;
+    if (!s) { el.innerHTML = '<p class="dim">Create an overlay to get started.</p>'; return; }
+    el.innerHTML = `<input type="text" id="name" aria-label="Overlay name" data-p="name" data-t="s" value="${esc(s.name)}"><div id="tabbody"></div>`;
+    renderTab(); el.oninput = onInput; el.onchange = onInput;
   }
 
   function renderTab() {
@@ -141,19 +116,19 @@
     b.innerHTML = `<div class="settings">${fCard()}${fTrans()}
         ${fSel('Layout', 'style.direction', [['row', 'Side by side'], ['column', 'Stacked']])}</div>` +
       s.modules.map((m, i) => modCard(m, i)).join('') +
-      `<div class="row"><button data-a="menu">+ Data Label</button></div><div id="menu"></div>
-       <div class="mt row"><button class="danger" data-a="del">Delete Overlay</button></div>`;
+      `<div class="row"><button data-a="menu">Add data</button></div><div id="menu"></div>
+       <div class="mt row"><button class="danger" data-a="del">Delete overlay</button></div>`;
     renderMenu();
   }
 
   function modCard(m, i) {
     const base = `modules.${i}`;
-    const head = (title) => `<div class="modhead"><b>${title}</b><span class="row"><button class="small" data-a="mv:${i}:-1">↑</button><button class="small" data-a="mv:${i}:1">↓</button><button class="small danger" data-a="rm:${i}">✕</button></span></div>`;
+    const head = (title) => `<div class="modhead"><b>${title}</b><span class="row"><button class="icon" aria-label="Move up" title="Move up" data-a="mv:${i}:-1">↑</button><button class="icon" aria-label="Move down" title="Move down" data-a="mv:${i}:1">↓</button><button class="icon danger" aria-label="Remove" title="Remove" data-a="rm:${i}">✕</button></span></div>`;
     if (m.type === 'rings') {
-      return `<div class="mod ${m.enabled === false ? 'off' : ''}">${head('Fitness Rings')}
-        <div class="grid2" style="margin-bottom:10px">${fSel('Display', base + '.display', [['rings', 'Rings'], ['bars', 'Bar chart']])}</div>
+      return `<div class="mod ${m.enabled === false ? 'off' : ''}">${head('Fitness rings')}
+        <div class="grid2">${fSel('Display', base + '.display', [['rings', 'Rings'], ['bars', 'Bar chart']])}</div>
         <div class="sub">${m.rings.map((r, k) => { const p = `${base}.rings.${k}`, g = S.info.guesses[r.guess] || '';
-          return `<div class="ringrow"><input type="checkbox" data-p="${p}.enabled" data-t="b" ${r.enabled !== false ? 'checked' : ''}>
+          return `<div class="ringrow"><input type="checkbox" aria-label="Show ${esc(r.label)}" data-p="${p}.enabled" data-t="b" ${r.enabled !== false ? 'checked' : ''}>
             ${fText('Label', p + '.label')}${srcSelect('Data source', p + '.metric', r.guess)}${fColor('Colour', p + '.color')}
             <div class="grid3" style="grid-column:2/-1">${fSel('Measure', p + '.agg', AGG)}${fNum('Goal', p + '.goal', 1, 100000)}${fText('Unit', p + '.unit')}</div></div>`; }).join('')}</div>
         <div class="checks">${m.display === 'bars' ? '' : fChk('Caption under rings', base + '.caption.enabled')}${fChk('Show goal', base + '.caption.showGoal')}${fChk('Use goals from Apple Watch', base + '.autoGoal')}${fChk('Celebrate when all rings close', 'behavior.celebrate')}</div></div>`;
@@ -190,12 +165,12 @@
   function renderMenu() {
     const el = document.getElementById('menu'); if (!el) return;
     if (!S.menu) { el.innerHTML = ''; return; }
-    el.innerHTML = `<div class="menu"><input type="text" id="msearch" placeholder="Search data…" value="${esc(S.q || '')}" autocomplete="off"><div id="mlistbox"></div></div>`;
+    el.innerHTML = `<div class="menu"><input type="text" id="msearch" aria-label="Search data" placeholder="Search data…" value="${esc(S.q || '')}" autocomplete="off"><div id="mlistbox"></div></div>`;
     const box = document.getElementById('mlistbox'), inp = document.getElementById('msearch');
     const fill = () => {
       S.q = inp.value; const q = S.q.trim().toLowerCase();
       const its = menuItems().filter(i => !q || (i.name + ' ' + i.desc).toLowerCase().includes(q));
-      box.innerHTML = its.map(i => `<div class="opt" data-a="${esc(i.a)}"><span>${esc(i.name)}${i.desc ? `<br><span class="dim small">${esc(i.desc)}</span>` : ''}</span></div>`).join('')
+      box.innerHTML = its.map(i => `<button class="opt" data-a="${esc(i.a)}">${esc(i.name)}${i.desc ? `<span class="dim small">${esc(i.desc)}</span>` : ''}</button>`).join('')
         || `<div class="dim small" style="padding:8px">${S.test && S.test.connected ? 'No matching data.' : 'Nothing received yet. Run a sync in the app.'}</div>`;
     };
     inp.oninput = fill; fill(); inp.focus();
@@ -207,13 +182,14 @@
     if (!s) { el.innerHTML = ''; return; }
     if (rebuild) {
       const url = location.origin + '/o/' + s.token;
-      el.innerHTML = `<div class="top"><h1>Live preview</h1></div>
-        <div class="stage checker" id="stage"><iframe id="pf" src="/o/${s.token}?preview=1" width="${S.size.w}" height="${S.size.h}"></iframe></div>
-        <div class="row mt"><label class="sw"><input type="checkbox" id="demo" ${S.demo ? 'checked' : ''}><i></i><span>Use sample data in preview</span></label></div>
-        <div class="mt">${fChk('Replay animations when shown in OBS', 'behavior.replayOnActive')}</div>
-        <h2 class="mt">Browser source URL</h2><div class="urlbox"><input type="text" id="u" readonly value="${esc(url)}"><button data-a="copy">Copy</button><button data-a="regen">New link</button></div>
-        <div class="note">In OBS, set Width to <b id="osw">${S.size.w}px</b> and Height to <b id="osh">${S.size.h}px</b>.</div>`;
-      el.onclick = onClick; el.oninput = onInput; el.onchange = onInput;
+      el.innerHTML = `<h2>Live preview</h2>
+        <div class="stage" id="stage"><iframe id="pf" title="Overlay preview" src="/o/${s.token}?preview=1" width="${S.size.w}" height="${S.size.h}"></iframe></div>
+        <label class="chk"><input type="checkbox" id="demo" ${S.demo ? 'checked' : ''}>Use sample data in preview</label>
+        ${fChk('Replay animations when shown in OBS', 'behavior.replayOnActive')}
+        <h2 id="u-title">Browser source URL</h2><input type="text" id="u" readonly aria-labelledby="u-title" value="${esc(url)}">
+        <div class="row"><button data-a="copy">Copy URL</button><button data-a="regen">Regenerate URL</button></div>
+        <p class="dim small">In OBS, set Width to <b id="osw">${S.size.w}px</b> and Height to <b id="osh">${S.size.h}px</b>.</p>`;
+      el.oninput = onInput; el.onchange = onInput;
       document.getElementById('demo').onchange = e => { S.demo = e.target.checked; postPreview({ t: 'demo', on: S.demo }); };
       document.getElementById('pf').onload = () => setTimeout(() => { pushConfig(); if (S.demo) postPreview({ t: 'demo', on: true }); }, 120);
     }
@@ -268,8 +244,8 @@
     const el = e.target.closest('[data-a]'); if (!el) return;
     const [a, x, y] = el.dataset.a.split(':'); const s = cur();
     try {
-      if (a === 'logout') { await api('/logout', 'POST'); showLogin(); }
-      else if (a === 'newmenu') { S.menuNew = !S.menuNew; renderNewMenu(); }
+      if (a === 'logout') { await api('/logout', 'POST'); location.href = '/'; }
+      else if (a === 'newmenu') { S.menuNew = !S.menuNew; el.setAttribute('aria-expanded', S.menuNew); renderNewMenu(); }
       else if (a === 'create') { const n = await api('/sources', 'POST', { preset: x }); S.st.sources.push(n); S.sel = n.id; S.menuNew = false; render(); }
       else if (a === 'sel') { S.sel = x; render(); }
       else if (a === 'menu') { S.menu = !S.menu; renderMenu(); }
@@ -277,16 +253,25 @@
       else if (a === 'addmetric') { const m = structuredClone(S.st.templates.metric); m.label = friendly(x); m.metric = x; s.modules.push(m); fresh(s); S.menu = false; S.q = ''; changed(true); }
       else if (a === 'rm') { s.modules.splice(+x, 1); changed(true); }
       else if (a === 'mv') { const i = +x, j = i + +y; if (j >= 0 && j < s.modules.length) { [s.modules[i], s.modules[j]] = [s.modules[j], s.modules[i]]; changed(true); } }
-      else if (a === 'copy') { const u = document.getElementById('u'); u.select(); try { await navigator.clipboard.writeText(u.value); } catch { document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1200); }
-      else if (a === 'clearreadings') { e.preventDefault(); if (!S.clearAsk) { S.clearAsk = true; renderHook(); setTimeout(() => { S.clearAsk = false; renderHook(); }, 5000); } else { S.clearAsk = false; await api('/clear', 'POST'); await refreshStatus(); renderHook(); } }
-      else if (a === 'togglehook') { S.hookOpen = !S.hookOpen; renderHook(); }
-      else if (a === 'copyhook') { const t = document.getElementById('hookurl').textContent; try { await navigator.clipboard.writeText(t); } catch { const r = document.createRange(); r.selectNodeContents(document.getElementById('hookurl')); const q = getSelection(); q.removeAllRanges(); q.addRange(r); document.execCommand('copy'); } el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1500); }
+      else if (a === 'copy') await copy(el, $('u'));
+      else if (a === 'copyhook') await copy(el, $('hookurl'));
+      else if (a === 'newhook') { if (confirm('Regenerate the address? Your phone stops sending data until you paste the new one into the app.')) { S.st.hook = await api('/hook', 'POST'); $('hookurl').value = location.origin + S.st.hook.path; } }
+      else if (a === 'clearreadings') { if (confirm('Delete all stored readings?')) { await api('/clear', 'POST'); await refreshStatus(); } }
       else if (a === 'dup') { const n = await api(`/sources/${s.id}/duplicate`, 'POST'); S.st.sources.push(n); S.sel = n.id; render(); }
-      else if (a === 'regen') { if (confirm('Create a new link? The current one will stop working, so you will need to update OBS.')) { const n = await api(`/sources/${s.id}/regenerate`, 'POST'); s.token = n.token; render(); } }
+      else if (a === 'regen') { if (confirm('Regenerate the URL? The current one stops working until you paste the new one into OBS.')) { const n = await api(`/sources/${s.id}/regenerate`, 'POST'); s.token = n.token; render(); } }
       else if (a === 'del') { if (confirm(`Delete "${s.name}"? It will go blank in OBS.`)) { await api('/sources/' + s.id, 'DELETE'); S.st.sources = S.st.sources.filter(q => q.id !== s.id); S.sel = S.st.sources[0] && S.st.sources[0].id; render(); } }
-    } catch (err) { if (err.message !== 'signed out') alert(err.message); }
+    } catch (err) { if (err.message === 'signed out') return; if ($('settings').open) $('settings-error').textContent = err.message; else alert(err.message); }
+  }
+  async function copy(button, input) {
+    const label = button.textContent;
+    input.select();
+    try { await navigator.clipboard.writeText(input.value); button.textContent = 'Copied'; } catch { button.textContent = 'Press Ctrl+C or Cmd+C'; }
+    setTimeout(() => { button.textContent = label; }, 2000);
   }
   const fresh = s => { s.modules.forEach(m => { if (!m.id) m.id = Math.random().toString(16).slice(2, 10); }); };
 
-  boot();
+  document.addEventListener('click', onClick);
+  $('cog').onclick = $('status').onclick = () => { if (S.st) openSettings(); };
+  $('close').onclick = () => $('settings').close();
+  boot().catch(e => { if (e.message !== 'signed out') $('editor').textContent = 'Could not load. Check your connection, then refresh the page.'; });
 })();
