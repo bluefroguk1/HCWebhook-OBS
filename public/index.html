@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>HC Webhook OBS</title>
+<title>HealthKit Webhook OBS</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/admin.css">
 </head>
 <body>
 <main>
-  <header><h1>HC Webhook OBS</h1><div class="tools">
+  <header><h1>HealthKit Webhook OBS</h1><div class="tools">
     <button id="status" class="pill"></button>
     <button id="cog" aria-label="Settings" title="Settings"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37c1 .608 2.296.07 2.572-1.065M9 12a3 3 0 1 0 6 0a3 3 0 0 0-6 0"/></svg></button>
   </div></header>
@@ -16,7 +16,7 @@
   <p id="warn" role="status"></p>
   <div id="stage"><iframe id="pf" title="Overlay preview"></iframe></div>
   <div class="row"><button data-a="replay">Replay Animations</button></div>
-  <label class="chk"><input type="checkbox" id="demo">Use sample data in preview</label>
+  <label class="chk"><input type="checkbox" role="switch" id="demo">Use sample data in preview</label>
   <h2 id="u-title">Browser source URL</h2>
   <input type="text" id="u" readonly aria-labelledby="u-title">
   <div class="row"><button data-a="copy">Copy URL</button><button data-a="regen">Regenerate URL</button></div>
@@ -29,12 +29,14 @@
     <label class="f" data-for="steps">Number size<select data-p="modules.0.size"><option value="sm">Small</option><option value="md">Medium</option><option value="lg">Large</option></select></label>
     <label class="f" data-for="steps">Number colour<input type="color" data-p="modules.0.color"></label>
   </div>
-  <label class="chk" data-for="rings"><input type="checkbox" data-p="modules.0.caption.enabled">Caption under rings</label>
-  <label class="chk" data-for="rings"><input type="checkbox" data-p="behavior.celebrate">Celebrate when all rings close</label>
-  <label class="chk" data-for="steps"><input type="checkbox" data-p="modules.0.showLabel">Show label</label>
-  <label class="chk" data-for="steps"><input type="checkbox" data-p="modules.0.showUpdated">Show updated time</label>
-  <label class="chk" data-for="steps"><input type="checkbox" data-p="modules.0.countUp">Count up on start</label>
-  <label class="chk" data-for="steps"><input type="checkbox" data-p="modules.0.thousands">Thousands separator</label>
+  <div class="chks">
+    <label class="chk" data-for="rings"><input type="checkbox" role="switch" data-p="modules.0.caption.enabled">Caption under rings</label>
+    <label class="chk" data-for="rings"><input type="checkbox" role="switch" data-p="behavior.celebrate">Celebrate closed rings</label>
+    <label class="chk" data-for="steps"><input type="checkbox" role="switch" data-p="modules.0.showLabel">Show label</label>
+    <label class="chk" data-for="steps"><input type="checkbox" role="switch" data-p="modules.0.showUpdated">Show updated time</label>
+    <label class="chk" data-for="steps"><input type="checkbox" role="switch" data-p="modules.0.countUp">Count up on start</label>
+    <label class="chk" data-for="steps"><input type="checkbox" role="switch" data-p="modules.0.thousands">Thousands separator</label>
+  </div>
 </main>
 <dialog id="settings" aria-labelledby="settings-title">
   <div class="top"><h1 id="settings-title">Settings</h1><button id="close">Close</button></div>
@@ -45,7 +47,7 @@
   <h2>Recent syncs</h2>
   <div id="syncs"></div>
   <h2>Stored readings</h2>
-  <p>Deleting your readings keeps your overlays.</p>
+  <p>Deleting your readings doesn’t change your overlays or webhook address.</p>
   <div class="row"><a class="button" href="/api/payloads" target="_blank">Show last raw payload</a><button data-a="clearreadings">Delete readings</button></div>
   <h2>Twitch account</h2>
   <p id="open">Login is off. Anyone who opens this site can see and change everything.</p>

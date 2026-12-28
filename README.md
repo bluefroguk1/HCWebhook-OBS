@@ -1,6 +1,6 @@
-# HC Webhook OBS
+# HealthKit Webhook OBS
 
-Shows your fitness rings and steps in OBS. Your phone sends the data with the [HC Webhook](https://hcwebhook.com/) app (Health Connect on Android, HealthKit on iOS), and this self-hosted server turns it into two **OBS Browser Source** overlays: **Fitness Rings** and **Steps**.
+Shows your fitness rings and steps in OBS. Your phone sends the data with the [HC Webhook](https://hcwebhook.com/) app (Health Connect on Android, HealthKit on iOS), and this self-hosted server turns it into two OBS Browser Source overlays, Fitness Rings and Steps.
 
 * Log in with Twitch (optional), limited to the usernames you allow. Each person gets their own overlays, readings and webhook address.
 * Each overlay has its own private URL and a live preview.
@@ -12,14 +12,14 @@ You need a 64-bit Raspberry Pi OS with [Docker](https://docs.docker.com/engine/i
 
 ### 1. Create the Twitch app
 
-You can skip this step and add it later. **Without it there is no login: anyone who can open the site can see your health data and change your overlays.**
+You can skip this step and turn on login later. **Without login, anyone who can open the site can see your health data and change your overlays.**
 
 1. In the [Twitch developer console](https://dev.twitch.tv/console/apps), register an application. Your account needs two-factor authentication.
 2. Set the OAuth Redirect URL to your address followed by `/auth/callback`, for example `https://health.example.com/auth/callback`.
 3. Choose the **Confidential** client type if asked.
 4. Note the client ID, then create a client secret.
 
-You can also reuse your OBS Quick Show app: add this redirect URL to it.
+If you already run OBS Quick Show, you can add this redirect URL to its Twitch app instead.
 
 ### 2. Create the tunnel
 
@@ -68,7 +68,7 @@ docker compose logs studio
 
 ## Connect the phone
 
-1. Open your address, log in, then copy the webhook address from **Settings**.
+1. Open your address, log in if asked, then copy the webhook address from **Settings**.
 2. In the HC Webhook app, add it as a webhook URL.
 3. Run a sync in the app. The status dot turns green.
 
@@ -82,7 +82,7 @@ node dev/send-sample.js http://localhost:8091/hook/<secret> 6400
 
 ## What the app sends
 
-One JSON object per sync, in these documented shapes:
+The app sends one JSON object per sync. For example:
 
 ```json
 {
@@ -99,12 +99,12 @@ Only rings, steps, active calories and workouts are shown. If something is missi
 ### How totals are worked out
 
 * Only readings from today (in `TZ`) count towards "today" figures.
-* **iOS** sends the steps and calories added since its last sync, so these are added to the day's total. A sync covering several days is a full re-sync and replaces the totals.
+* **iOS** sends the steps and calories added since its last sync, so the server adds them to the day's total. A sync covering several days is a full re-sync and replaces the totals.
 * **Android** readings replace earlier ones for the same period. If periods overlap, the newest wins.
 * An identical delivery sent twice counts once.
 * **Rings** use the Apple Watch's own totals and goals. Without Watch data, Move uses active calories, Exercise uses workout time and Stand counts hours with steps, with goals of 500 kcal, 30 minutes and 12 hours.
 
-To correct today's total on iOS, open the web page while logged in and run this in the browser console, with the amount to add or subtract:
+To correct today's total on iOS, open the web page and run this in the browser console, with the amount to add or subtract:
 
 ```js
 await fetch('/api/adjust', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"kind":"steps","add":420}' })
@@ -112,9 +112,9 @@ await fetch('/api/adjust', { method: 'POST', headers: { 'Content-Type': 'applica
 
 ## How often it updates
 
-Animations replay when a scene becomes active in OBS. **Replay Animations** also replays them, within 15 seconds in OBS.
-
 Overlays refresh every 15 seconds, but new data only arrives when the phone syncs. Android syncs at an interval of 15 minutes or longer, or at fixed times each day. iOS syncs from a Shortcuts automation you set up.
+
+Animations replay when a scene becomes active in OBS. The **Replay Animations** button also replays them, within 15 seconds.
 
 ## Configuration
 
@@ -133,7 +133,7 @@ Everything is stored in the `studio_data` volume, so it survives updates and res
 
 ## Good to know
 
-* Logging in only tells the app who you are. It gets no access to your channel, and it doesn't keep the Twitch token.
+* The server uses Twitch only to check who you are. It gets no access to your channel and doesn't keep the Twitch token.
 * Anyone with an overlay's URL can see the data in it, because OBS cannot log in. **Regenerate URL** replaces it.
 * Whoever runs the server can read everyone's stored readings. With a tunnel, the data also passes through Cloudflare.
 * Removing someone from `ALLOWED_USERS` stops them logging in. Their overlays and webhook address keep working.
@@ -142,7 +142,7 @@ Everything is stored in the `studio_data` volume, so it survives updates and res
 
 ```bash
 # run the server with a throwaway data folder
-# add http://localhost:8091/auth/callback as a redirect URL on your Twitch app, and set PUBLIC_URL=http://localhost:8091 in .env
+# to test login, add http://localhost:8091/auth/callback as a redirect URL on your Twitch app, and set PUBLIC_URL=http://localhost:8091 in .env
 DATA_DIR=./data PORT=8091 node --env-file=.env server.js
 # in another terminal, post fake readings (use the address shown in Settings)
 node dev/send-sample.js http://localhost:8091/hook/<secret> 6400

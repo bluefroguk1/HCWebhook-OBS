@@ -1,5 +1,5 @@
 // Posts fake HC Webhook payloads so you can develop without a phone.
-//   node dev/send-sample.js http://localhost:8090/hook/<token> [steps-so-far]
+//   node dev/send-sample.js http://localhost:8091/hook/<token> [steps-so-far]
 // Run it again with a bigger number to watch the overlay update.
 const url = process.argv[2];
 if (!url) { console.error('Usage: node dev/send-sample.js <webhook url> [steps]'); process.exit(1); }

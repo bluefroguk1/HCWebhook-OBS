@@ -1,4 +1,4 @@
-# HC Webhook OBS: health data from your phone as OBS overlays.
+# HealthKit Webhook OBS: health data from your phone as OBS overlays.
 # Put your settings in .env (see .env.example), then run: docker compose --profile tunnel up -d
 services:
   studio:
@@ -6,12 +6,12 @@ services:
     container_name: hcwebhook-obs
     restart: unless-stopped
     environment:
-      # Twitch login. Leave the Twitch settings empty to run without a login.
+      # Twitch login. It is off when TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET and ALLOWED_USERS are all empty.
       PUBLIC_URL: ${PUBLIC_URL:-}
       TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
       TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
       ALLOWED_USERS: ${ALLOWED_USERS:-}
-      STUDIO_PASSWORD: ${STUDIO_PASSWORD:-}   # no longer works; passed on so the app can warn instead of starting without a login
+      STUDIO_PASSWORD: ${STUDIO_PASSWORD:-}   # no longer works; the app won't start while it is set
       TZ: ${TZ:-Europe/London}                # decides when "today" starts
       HOOK_TOKEN: ${HOOK_TOKEN:-}             # only read when upgrading from a version without accounts
     volumes:

@@ -1,5 +1,5 @@
 'use strict';
-// HC Webhook OBS: a small, dependency-free server that
+// HealthKit Webhook OBS: a small, dependency-free server that
 //  * receives the JSON that the HC Webhook phone app posts (Health Connect on Android, HealthKit on iOS),
 //  * keeps the readings it needs on disk,
 //  * serves two OBS browser-source overlays: Fitness Rings and Steps.
@@ -118,7 +118,7 @@ function openStore(file) {
   const store = readJSON(file, {});
   store.metrics = store.metrics || {};      // kind -> { recs: { 's|e': { s, e, v, x? } } }
   store.last = store.last || null;          // { t, platform, kinds: { steps: 3 } }
-  store.seen = store.seen || {};            // every kind of data the app has ever sent, so it stays in the menu even with nothing stored
+  store.seen = store.seen || {};            // every kind of data the app has ever sent, so it shows zero, not an error, once its readings are deleted
   for (const l of store.log || []) for (const k of Object.keys(l.kinds || {})) store.seen[k] = Math.max(store.seen[k] || 0, l.t);
   store.rings = store.rings || {};          // date -> Apple Activity ring totals and goals
   store.log = store.log || [];              // recent deliveries, newest first
@@ -294,7 +294,7 @@ const newOverlay = kind => ({
 });
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
 
-// Everyone has exactly two overlays. Ones built in earlier versions keep their URL and look where they match.
+// Everyone has exactly two overlays. The first matching ones from earlier versions keep their URL and look.
 function twoOverlays(old) {
   const isRings = m => m.type === 'rings', isSteps = m => m.type === 'metric' && (m.metric || m.guess) === 'steps';
   const find = (is, not = () => false) => { const all = old.filter(o => o.modules.some(is) && !o.modules.some(not)); return all.find(o => o.modules.length === 1) || all[0]; };
@@ -360,7 +360,7 @@ const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   const p = u.pathname;
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');   // the editor's preview is a frame of this site
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');   // the settings page shows the preview in a frame
   try {
     if (p === '/healthz') return send(res, 200, { ok: true });
 
@@ -493,7 +493,7 @@ if (require.main === module) {
   if (fs.existsSync(USERS)) for (const d of fs.readdirSync(USERS, { withFileTypes: true })) if (d.isDirectory()) openUser(d.name);
   if (!loginOn()) { openUser(LEGACY); console.log('Login is off: anyone who can open this site can see and change everything. See README.md to turn it on.'); }
   else if (users.has(LEGACY)) console.log(`Overlays saved without a login will move to ${config.allowedUsers[0]} when they log in.`);
-  server.listen(PORT, () => console.log(`HC Webhook OBS listening on :${PORT}. Open ${config.publicUrl || 'http://localhost:' + PORT}`));
+  server.listen(PORT, () => console.log(`HealthKit Webhook OBS listening on :${PORT}. Open ${config.publicUrl || 'http://localhost:' + PORT}`));
   // As PID 1 in a container node ignores these signals unless handled. A pending save still runs before the process exits.
   for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => server.close());
 }

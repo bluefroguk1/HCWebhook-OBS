@@ -97,7 +97,7 @@
     replay: async () => { postPreview({ t: 'replay' }); await api(`/sources/${cur().id}/replay`, 'POST'); },
     copyhook: el => copy(el, $('hookurl')),
     newhook: async () => { if (confirm('Regenerate the address? Your phone stops sending data until you paste the new one into the app.')) { S.st.hook = await api('/hook', 'POST'); showHook(); } },
-    clearreadings: async () => { if (confirm('Delete all stored readings?')) { await api('/clear', 'POST'); await refreshStatus(); } },
+    clearreadings: async () => { if (confirm('Delete all stored readings? You can’t undo this.')) { await api('/clear', 'POST'); await refreshStatus(); } },
     logout: async () => { await api('/logout', 'POST'); location.href = '/'; },
   };
   document.addEventListener('click', async e => {
