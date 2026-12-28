@@ -1,6 +1,6 @@
 # HealthKit Webhook OBS
 
-Shows your fitness rings and steps in OBS. The [HC Webhook](https://hcwebhook.com/) app on your phone (Health Connect on Android, HealthKit on iOS) sends the data to this self-hosted server, which has two Browser Source overlays: Fitness Rings and Steps.
+Shows your fitness rings and steps in OBS. An app on your phone ([HC Webhook](https://hcwebhook.com/) with Health Connect on Android, [Health Webhook](https://apps.apple.com/us/app/health-webhook/id6763619597) with HealthKit on iOS) sends the data to this self-hosted server, which has two Browser Source overlays: Fitness Rings and Steps.
 
 You can turn on Twitch login so that several people can use one server, each with their own overlays and readings.
 
@@ -51,7 +51,7 @@ After changing `.env`, run the `up` command again.
 ### 4. Connect the phone and OBS
 
 1. Open your address and copy the webhook address from **Settings**.
-2. Add it as a webhook URL in the HC Webhook app, then run a sync. The status dot turns green.
+2. Add it as a webhook URL in the app, then run a sync. The status dot turns green.
 3. Copy each overlay's URL into a Browser Source in OBS, with the width and height shown on the page.
 
 ### Turn on login later

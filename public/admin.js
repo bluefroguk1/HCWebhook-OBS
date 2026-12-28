@@ -28,7 +28,7 @@
     const last = S.syncs && S.syncs.last, err = S.saveErr ? 'Not saved: ' + S.saveErr : S.loadErr;
     const [cls, txt] = S.saveErr ? ['bad', 'Not saved'] : err ? ['bad', 'Offline'] : !S.syncs ? ['', 'Checking…'] : last ? ['ok', 'Receiving'] : ['bad', 'No data yet'];
     $('status').title = last ? 'Last data ' + new Date(last.t).toLocaleString() : ''; $('status').innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}`;
-    $('warn').textContent = err || (S.syncs && !last ? 'No data yet. Copy your webhook address from Settings into the HC Webhook app, then run a sync.' : '');
+    $('warn').textContent = err || (S.syncs && !last ? 'No data yet. Copy your webhook address from Settings into the Health Webhook app, then run a sync.' : '');
   }
   async function refreshStatus() {
     try { S.syncs = await api('/syncs'); S.loadErr = null; } catch (e) { if (e.message === 'signed out') return; S.loadErr = 'Could not reach the server: ' + e.message; }

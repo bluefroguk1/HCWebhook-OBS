@@ -209,6 +209,7 @@
   window.addEventListener('obsSourceActiveChanged', e => { if (e.detail && e.detail.active) replay(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) replay(); });
   if (PREVIEW) window.addEventListener('message', e => {
+    if (e.origin !== location.origin) return;
     const m = e.data || {};
     if (m.t === 'config') { cfg = m.cfg; build(); update(); }
     else if (m.t === 'replay') replayAll();
