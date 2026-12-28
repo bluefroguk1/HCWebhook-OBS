@@ -61,7 +61,8 @@
   $('demo').onchange = e => postPreview({ t: 'demo', on: e.target.checked });
   window.addEventListener('message', e => {
     if (e.origin !== location.origin || !e.data || e.data.t !== 'size') return;
-    S.size = { w: Math.max(100, e.data.w), h: Math.max(60, e.data.h) }; fitPreview();
+    const up = n => Math.ceil(n / 10) * 10;
+    S.size = { w: Math.max(100, up(e.data.w)), h: Math.max(60, up(e.data.h)) }; fitPreview();
   });
   window.addEventListener('resize', fitPreview);
 
