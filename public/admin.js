@@ -9,7 +9,7 @@
     if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
     return j;
   };
-  const S = { st: null, sel: 0, size: { w: 400, h: 200 }, test: null, saveT: {}, saveErr: null, cfgT: null, openSync: new Set() };
+  const S = { st: null, sel: 0, size: { w: 400, h: 200 }, syncs: null, loadErr: null, saveT: {}, saveErr: null, cfgT: null, openSync: new Set() };
   const cur = () => S.st.sources[S.sel];
   const getP = (o, p) => p.split('.').reduce((a, k) => a[k], o);
   const setP = (o, p, v) => { const k = p.split('.'), last = k.pop(); k.reduce((a, x) => a[x], o)[last] = v; };
@@ -18,19 +18,20 @@
   // ------------------------------------------------------------ status and syncs
   const humanise = id => { const t = String(id).replace(/_/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
   function renderSyncs() {
-    const rec = (S.test && S.test.recent) || [];
+    const rec = S.syncs ? S.syncs.recent : [];
     $('syncs').innerHTML = rec.map(r => { const list = Object.entries(r.kinds || {}).sort((x, y) => y[1] - x[1]), n = list.reduce((x, y) => x + y[1], 0);
       return `<details class="sync" data-t="${r.t}" ${S.openSync.has(String(r.t)) ? 'open' : ''}><summary>${esc(new Date(r.t).toLocaleTimeString())} <span class="dim">· ${n.toLocaleString()} reading${n === 1 ? '' : 's'} · ${list.length} type${list.length === 1 ? '' : 's'}</span></summary>
         <div class="synclist">${list.map(([k, c]) => `<div><span>${esc(humanise(k))}</span><span class="dim">${c.toLocaleString()}</span></div>`).join('') || '<div class="dim">Nothing readable</div>'}</div></details>`; }).join('') || '<p>No sync received yet.</p>';
     $('syncs').querySelectorAll('details').forEach(d => d.addEventListener('toggle', () => { d.open ? S.openSync.add(d.dataset.t) : S.openSync.delete(d.dataset.t); }));
   }
   function renderStatus() {
-    const t = S.test, [cls, txt] = S.saveErr ? ['bad', 'Not saved'] : !t ? ['', 'Checking…'] : t.connected ? ['ok', 'Receiving'] : ['bad', 'No data yet'];
-    $('status').title = (t && t.url) || ''; $('status').innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}`;
-    $('warn').textContent = S.saveErr ? 'Not saved: ' + S.saveErr : t && !t.connected ? t.reason : '';
+    const last = S.syncs && S.syncs.last, err = S.saveErr ? 'Not saved: ' + S.saveErr : S.loadErr;
+    const [cls, txt] = S.saveErr ? ['bad', 'Not saved'] : err ? ['bad', 'Offline'] : !S.syncs ? ['', 'Checking…'] : last ? ['ok', 'Receiving'] : ['bad', 'No data yet'];
+    $('status').title = last ? 'Last data ' + new Date(last.t).toLocaleString() : ''; $('status').innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}`;
+    $('warn').textContent = err || (S.syncs && !last ? 'No data yet. Copy your webhook address from Settings into the HC Webhook app, then run a sync.' : '');
   }
   async function refreshStatus() {
-    try { S.test = await api('/test', 'POST'); } catch (e) { if (e.message === 'signed out') return; S.test = { connected: false, reason: e.message }; }
+    try { S.syncs = await api('/syncs'); S.loadErr = null; } catch (e) { if (e.message === 'signed out') return; S.loadErr = 'Could not reach the server: ' + e.message; }
     renderStatus(); renderSyncs();
   }
 
@@ -56,7 +57,6 @@
     $('osw').textContent = w + 'px'; $('osh').textContent = h + 'px';
   }
   const postPreview = m => $('pf').contentWindow.postMessage(m, location.origin);
-  const pushConfig = () => postPreview({ t: 'config', cfg: cur() });
   $('pf').onload = () => { if (S.st && $('demo').checked) postPreview({ t: 'demo', on: true }); };
   $('demo').onchange = e => postPreview({ t: 'demo', on: e.target.checked });
   window.addEventListener('message', e => {
@@ -78,7 +78,7 @@
   for (const f of fields) f.oninput = () => {
     setP(cur(), f.dataset.p, f.type === 'checkbox' ? f.checked : f.type === 'range' ? (100 - f.value) / 100 : f.value);
     if (f.type === 'range') $('trans').textContent = f.value + '%';
-    clearTimeout(S.cfgT); S.cfgT = setTimeout(pushConfig, 150);
+    clearTimeout(S.cfgT); S.cfgT = setTimeout(() => postPreview({ t: 'config', cfg: cur() }), 150);
     queueSave(cur());
   };
 

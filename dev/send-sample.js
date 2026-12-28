@@ -10,9 +10,7 @@ const ago = m => new Date(now.getTime() - m * 60000);
 const payload = {
   timestamp: iso(now), platform: 'android',
   steps: [{ count: steps, start_time: iso(midnight), end_time: iso(now) }],
-  heart_rate: Array.from({ length: 12 }, (_, i) => ({ bpm: Math.round(68 + 10 * Math.sin(i / 2) + (i % 3)), time: iso(ago((11 - i) * 5)) })),
   active_calories: [{ kcal: Math.round(steps * 0.06), start_time: iso(midnight), end_time: iso(now) }],
-  distance: [{ meters: Math.round(steps * 0.75), start_time: iso(midnight), end_time: iso(now) }],
   exercise_sessions: [{ type: 'WALKING', start_time: iso(ago(90)), end_time: iso(ago(60)), duration_seconds: 1800, distance_meters: 2100, active_calories_kcal: 140 }],
 };
 fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })

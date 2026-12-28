@@ -8,12 +8,12 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hcobs-'));
 Object.assign(process.env, { PUBLIC_URL: 'https://health.example', TWITCH_CLIENT_ID: 'client', TWITCH_CLIENT_SECRET: 'secret', ALLOWED_USERS: 'Streamer, other' });
 process.env.TZ = 'Europe/London';
 const S = require('../server.js');
-const { startOfDay, totalOf, clean, validOverlay, readItem, server, config, users, openUser, userIdOf } = S;
+const { startOfDay, totalOf, copyLook, readItem, server, config, users, openUser, userIdOf } = S;
 
 const iso = ms => new Date(ms).toISOString();
-const me = openUser(userIdOf('id-streamer')), { store, statCache } = me;
-const ingest = p => S.ingest(me, p), metricStats = id => S.metricStats(me, id), hookToken = () => me.cfg.hook;
-const reset = () => { for (const k of Object.keys(store.metrics)) delete store.metrics[k]; for (const d of Object.keys(store.rings)) delete store.rings[d]; for (const k of Object.keys(store.seen)) delete store.seen[k]; store.last = null; statCache.clear(); };
+const me = openUser(userIdOf('id-streamer')), { store } = me;
+const ingest = p => S.ingest(me, p), stats = key => S.statsFor(me, key), hookToken = () => me.cfg.hook;
+const reset = () => { for (const k of Object.keys(store.metrics)) delete store.metrics[k]; for (const d of Object.keys(store.rings)) delete store.rings[d]; for (const k of Object.keys(store.seen)) delete store.seen[k]; store.last = null; };
 
 // Stands in for Twitch. The code it accepts is the username to log in as.
 const twitch = http.createServer(async (req, res) => {
@@ -38,29 +38,25 @@ async function login(base, code, forcedState) {
 test('startOfDay is local midnight, also on a clock-change day', () => {
   assert.equal(startOfDay('Europe/London', new Date('2026-03-29T12:00:00Z')).toISOString(), '2026-03-29T00:00:00.000Z');
   assert.equal(startOfDay('Europe/London', new Date('2026-07-01T12:00:00Z')).toISOString(), '2026-06-30T23:00:00.000Z');
-  assert.equal(startOfDay('Not/AZone', new Date('2026-06-15T15:00:00Z')).toISOString(), '2026-06-15T00:00:00.000Z');
 });
 
-test('clean strips prototype keys and limits depth and string length', () => {
-  const o = clean(JSON.parse('{"a":{"__proto__":{"x":1},"constructor":2,"ok":"y"},"s":"' + 'z'.repeat(600) + '"}'));
-  assert.deepEqual(Object.keys(o.a), ['ok']);
-  assert.equal(o.s.length, 500);
-});
-
-test('validOverlay rejects shapes that would break the editor', () => {
-  assert.equal(validOverlay({ modules: [null] }), false);
-  assert.equal(validOverlay({ modules: [] }), false);
-  assert.equal(validOverlay({ modules: [{ caption: 1 }] }), false);
-  assert.equal(validOverlay([]), false);
-  assert.equal(validOverlay({ style: {}, behavior: {}, modules: [{ label: 'x' }] }), true);
+test('saving settings copies only what people can change', () => {
+  const [rings, steps] = structuredClone(me.cfg.sources);
+  for (const junk of [null, [], 'x', { style: 1, modules: 2 }, { modules: [null] }, { modules: [{ caption: 1, rings: 'x' }] }, JSON.parse('{"__proto__":{"x":1},"style":{"__proto__":{"x":1}}}')]) { copyLook(rings, junk); copyLook(steps, junk); }
+  assert.deepEqual([rings, steps], me.cfg.sources); assert.equal({}.x, undefined);
+  copyLook(steps, { token: 'x', style: { bg: '#123456', bgOpacity: 'x', extra: 1 }, modules: [{ type: 'rings', key: 'move', label: 'Walked', thousands: false }] });
+  assert.deepEqual(steps.style, { bg: '#123456', bgOpacity: 0.72 });
+  assert.deepEqual(steps.modules[0], { ...me.cfg.sources[1].modules[0], label: 'Walked', thousands: false });
+  assert.equal(steps.token, me.cfg.sources[1].token);
+  copyLook(rings, { behavior: { celebrate: false }, modules: [{ caption: { enabled: false } }] });
+  assert.equal(rings.behavior.celebrate, false); assert.equal(rings.modules[0].caption.enabled, false);
 });
 
 test('readItem understands the documented shapes and ignores junk', () => {
   const r = readItem('steps', { count: 9842, start_time: '2026-04-15T00:00:00Z', end_time: '2026-04-15T23:59:59Z' });
   assert.equal(r.v, 9842); assert.ok(r.e > r.s);
-  const h = readItem('heart_rate', { bpm: 62, time: '2026-04-15T14:00:00Z' });
+  const h = readItem('steps', { count: 62, time: '2026-04-15T14:00:00Z' });
   assert.equal(h.v, 62); assert.equal(h.s, h.e);
-  assert.equal(readItem('distance', { meters: 7340, start_time: '2026-04-15T00:00:00Z', end_time: '2026-04-15T01:00:00Z' }).v, 7340);
   assert.equal(readItem('steps', { count: 'x', start_time: '2026-04-15T00:00:00Z' }), null);
   assert.equal(readItem('steps', { count: 5 }), null);   // no time at all
   assert.equal(readItem('steps', null), null);
@@ -82,18 +78,14 @@ test('a resent reading replaces the old one, and only today counts', () => {
   ingest({ steps: [{ count: 1000, start_time: iso(midnight), end_time: iso(now - 600000) }] });
   ingest({ steps: [{ count: 1500, start_time: iso(midnight), end_time: iso(now - 600000) }] });   // same interval, newer count
   ingest({ steps: [{ count: 7777, start_time: iso(midnight - 864e5), end_time: iso(midnight - 1000) }] });   // yesterday
-  const v = metricStats('steps');
-  assert.equal(v.sum, 1500);
-  assert.equal(v.n, 1);
+  assert.equal(stats('steps').sum, 1500);
 });
 
-test('nothing today is a real zero; an unknown kind is an error', () => {
+test('nothing today is a real zero; a kind never sent has no number', () => {
   reset();
-  const now = Date.now();
-  ingest({ heart_rate: [{ bpm: 70, time: iso(now - 864e5 * 1.2) }] });
-  assert.equal(metricStats('heart_rate').latest.value, 70);
-  assert.equal(metricStats('heart_rate').sum, 0);
-  assert.equal(metricStats('resting_heart_rate').error, 404);
+  ingest({ steps: [{ count: 70, time: iso(Date.now() - 864e5 * 1.2) }] });
+  assert.equal(stats('steps').sum, 0);
+  assert.equal(stats('move').sum, undefined);
 });
 
 test('workout minutes come from sessions, and active hours from short readings', () => {
@@ -101,10 +93,8 @@ test('workout minutes come from sessions, and active hours from short readings',
   const now = Date.now();
   ingest({ exercise_sessions: [{ type: 'RUNNING', start_time: iso(now - 7200000), end_time: iso(now - 5400000), duration_seconds: 1800, distance_meters: 4000, active_calories_kcal: 300 }],
     steps: [{ count: 300, start_time: iso(now - 3600000), end_time: iso(now - 3000000) }] });
-  statCache.clear();
-  assert.equal(metricStats('exercise_minutes').sum, 30);
-  assert.equal(metricStats('exercise_sessions').sum, 1);
-  assert.ok(metricStats('steps').hours >= 1);
+  assert.equal(stats('exercise').sum, 30);
+  assert.ok(stats('stand').hours >= 1);
 });
 
 test('the webhook checks its token, accepts three ways of sending it, and rejects bad JSON', async () => {
@@ -129,34 +119,47 @@ test('iOS payload: ring totals and goals come straight from activity_rings', () 
   reset(); for (const d of Object.keys(store.rings)) delete store.rings[d];
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
   ingest({ platform: 'ios', activity_rings: [{ date: day, exercise_goal_minutes: 30, exercise_minutes: 12, move_goal_kilocalories: 450, move_kilocalories: 80.28, stand_goal_hours: 12, stand_hours: 2 }] });
-  statCache.clear();
-  const mv = metricStats('ring_move'), ex = metricStats('ring_exercise'), st = metricStats('ring_stand');
+  const mv = stats('move'), ex = stats('exercise'), st = stats('stand');
   assert.equal(mv.sum, 80.28); assert.equal(mv.goal, 450);
   assert.equal(ex.sum, 12); assert.equal(ex.goal, 30);
   assert.equal(st.hours, 2); assert.equal(st.goal, 12);
   assert.equal(store.metrics.activity_rings, undefined);   // not mistaken for a metric of its own
 });
 
-test('iOS payload: sleep sessions count time asleep, and a ring day with no entry is a zero that keeps the goal', () => {
+test('iOS payload: a ring day with no entry is a zero that keeps the goal', () => {
   reset();
   const now = Date.now();
-  ingest({ sleep: [{ duration_seconds: 22682, session_end_time: iso(now - 3600000), stages: [{ stage: 'LIGHT', duration_seconds: 20000 }, { stage: 'AWAKE', duration_seconds: 682 }] }] });
-  statCache.clear();
-  assert.equal(Math.round(metricStats('sleep').latest.value), 367);   // (22682 - 682) s in minutes
   const yesterday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date(now - 864e5));
   ingest({ activity_rings: [{ date: yesterday, move_kilocalories: 500, move_goal_kilocalories: 450 }] });
-  statCache.clear();
-  const mv = metricStats('ring_move');
+  const mv = stats('move');
   assert.equal(mv.sum, 0); assert.equal(mv.goal, 450);
 });
 
-test('old readings are pruned, except the newest few of each kind (weight, resting heart rate)', () => {
+test('only the data the overlays use is stored, and old readings are pruned', () => {
   reset();
-  const now = Date.now();
-  ingest({ weight: [{ kg: 107.26, time: iso(now - 70 * 864e5) }] });
-  ingest({ steps: [{ count: 5, start_time: iso(now - 600000), end_time: iso(now - 300000) }] });   // a later sync triggers pruning
-  statCache.clear();
-  assert.equal(metricStats('weight').latest.value, 107.26);
+  const now = Date.now(), at = t => ({ start_time: iso(t), end_time: iso(t + 1000) });
+  ingest({ steps: [{ count: 5, ...at(now - 5 * 864e5) }, { count: 6, ...at(now - 2000) }], weight: [{ kg: 80, time: iso(now) }], constructor: [{ count: 1, time: iso(now) }] });
+  assert.deepEqual(Object.keys(store.metrics), ['steps']);
+  assert.deepEqual(Object.values(store.metrics.steps.recs).map(r => r.v), [6]);
+  assert.doesNotMatch(store.payloads[0].body, /weight|constructor/);
+});
+
+test('a whole-day iOS total is as old as its last sync, not "just now"', () => {
+  reset();
+  const d0 = startOfDay('Europe/London').getTime();
+  ingest({ platform: 'ios', steps: [{ count: 500, start_time: iso(d0), end_time: iso(d0 + 864e5) }] });
+  Object.values(store.metrics.steps.recs)[0].t = Date.now() - 36e5;
+  assert.ok(Math.abs(Date.now() - 36e5 - Date.parse(stats('steps').latest.t)) < 1000);
+});
+
+test('a full hour of steps is one stand hour, and the rings stop using a Watch once its data is gone', () => {
+  reset();
+  const d0 = startOfDay('Europe/London').getTime(), hour = { start_time: iso(d0), end_time: iso(d0 + 36e5) };
+  ingest({ activity_rings: [{ date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date()), move_kilocalories: 80, stand_hours: 5 }] });
+  assert.equal(stats('stand').hours, 5);
+  ingest({ platform: 'android', steps: [{ count: 500, ...hour }], active_calories: [{ kcal: 350, ...hour }] });
+  for (const d of Object.keys(store.rings)) delete store.rings[d];
+  assert.equal(stats('stand').hours, 1); assert.equal(stats('move').sum, 350);
 });
 
 test('a kind the app has sent stays available after its readings are cleared, showing zero', () => {
@@ -164,8 +167,7 @@ test('a kind the app has sent stays available after its readings are cleared, sh
   ingest({ steps: [{ count: 234, start_time: iso(Date.now() - 3600000), end_time: iso(Date.now()) }] });
   ingest({ activity_rings: [] });
   for (const k of Object.keys(store.metrics)) delete store.metrics[k];   // what Clear does
-  statCache.clear();
-  const v = metricStats('steps');
+  const v = stats('steps');
   assert.equal(v.error, undefined); assert.equal(v.sum, 0);
 });
 
@@ -173,10 +175,10 @@ test('iOS sends only what is new in a day bucket, so repeats add up; other platf
   reset();
   const day = [startOfDay('Europe/London').getTime(), startOfDay('Europe/London').getTime() + 864e5], b = n => ({ count: n, start_time: iso(day[0]), end_time: iso(day[1]) });
   ingest({ platform: 'ios', steps: [b(234)] }); ingest({ platform: 'ios', steps: [b(186)] }); ingest({ platform: 'ios', steps: [b(59)] });
-  statCache.clear(); assert.equal(metricStats('steps').sum, 479);
+  assert.equal(stats('steps').sum, 479);
   reset();
   ingest({ platform: 'android', steps: [b(100)] }); ingest({ platform: 'android', steps: [b(150)] });
-  statCache.clear(); assert.equal(metricStats('steps').sum, 150);
+  assert.equal(stats('steps').sum, 150);
 });
 
 test('the same delivery sent twice is counted once, and a total can be corrected', async () => {
@@ -187,7 +189,7 @@ test('the same delivery sent twice is counted once, and a total can be corrected
   const post = () => fetch(base + '/hook/' + tok, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).then(r => r.json());
   await post(); const again = await post();
   assert.equal(again.duplicate, true);
-  statCache.clear(); assert.equal(metricStats('steps').sum, 100);
+  assert.equal(stats('steps').sum, 100);
   const { cookie } = await login(base, 'streamer');
   const fix = await fetch(base + '/api/adjust', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ kind: 'steps', add: 25 }) }).then(r => r.json());
   assert.equal(fix.total, 125);
@@ -199,9 +201,9 @@ test('a full re-sync (several day buckets) replaces totals instead of adding to 
   const d0 = startOfDay('Europe/London').getTime(), b = (n, k) => ({ count: n, start_time: iso(d0 + k * 864e5), end_time: iso(d0 + (k + 1) * 864e5) });
   ingest({ platform: 'ios', steps: [b(59, 0)] });
   ingest({ platform: 'ios', steps: [b(4473, -1), b(479, 0)] });   // full re-sync
-  statCache.clear(); assert.equal(metricStats('steps').sum, 479);
+  assert.equal(stats('steps').sum, 479);
   ingest({ platform: 'ios', steps: [b(30, 0)] });                  // then a normal increment
-  statCache.clear(); assert.equal(metricStats('steps').sum, 509);
+  assert.equal(stats('steps').sum, 509);
 });
 
 test('a malformed address gets a 400 and the server keeps running', async () => {
@@ -265,7 +267,7 @@ test('each account has its own overlays, readings and webhook address', async ()
   const send = path => fetch(base + path, { method: 'POST', body: JSON.stringify({ steps: [{ count: 77, start_time: iso(Date.now() - 1000), end_time: iso(Date.now()) }] }) });
   assert.equal((await send(hook)).status, 200);
   assert.equal((await (await fetch(`${base}/o/${theirs.token}/data`)).json()).ok, true);
-  assert.equal((await (await fetch(`${base}/o/${mine.token}/data`)).json()).error, 'waiting');
+  assert.equal((await (await fetch(`${base}/o/${mine.token}/data`)).json()).ok, false);
   assert.deepEqual((await a('/api/payloads')).json.payloads.filter(p => (p.body || '').includes('77')), []);
 
   await b('/api/hook', 'POST');   // a regenerated address replaces the old one
@@ -281,7 +283,7 @@ async function runOld(t, env = {}) {
     { id: 'aaaaaaaa', token: 'a'.repeat(20), name: 'Heart', style: {}, behavior: {}, modules: [{ type: 'metric', guess: 'hr', metric: '' }] },
     { id: 'bbbbbbbb', token: 'b'.repeat(20), name: 'All', style: { bg: '#123456' }, behavior: {}, modules: [{ type: 'rings', display: 'bars', caption: { enabled: false }, rings: [{ key: 'stand', label: 'Active', color: '#ffffff', goal: 10 }] }, { type: 'metric', guess: 'steps', metric: '' }] },
     { id: 'cccccccc', token: 'c'.repeat(20), name: 'My steps', style: {}, behavior: {}, modules: [{ type: 'metric', guess: 'steps', metric: '', label: 'Walked' }] }] });
-  put('readings.json', { last: { t: Date.now(), platform: 'ios', kinds: {} } });
+  put('readings.json', { last: { t: Date.now(), platform: 'ios', kinds: { sleep: 1 } }, seen: { sleep: 1 }, raw: [{ t: 1, body: 'sleep' }], metrics: { sleep: { recs: { '1|2': { s: 1, e: 2, v: 400 } } }, steps: { recs: {} } } });
   const child = spawn(process.execPath, [path.join(__dirname, '../server.js')], { env: { ...process.env, DATA_DIR: dir, PORT: port, HOOK_TOKEN: '', ...env } });
   t.after(() => { child.kill('SIGKILL'); fs.rmSync(dir, { recursive: true, force: true }); });
   let out = ''; for await (const c of child.stdout.iterator({ destroyOnReturn: false })) { out += c; if (out.includes('listening')) break; }
@@ -290,11 +292,12 @@ async function runOld(t, env = {}) {
 
 test('after an upgrade old links keep working, and SIGTERM saves readings that are still waiting to be written', async t => {
   const { child, dir, base } = await runOld(t);
-  const get = async t => { const r = await fetch(`${base}/o/${t.repeat(20)}/config`); return r.ok ? r.json() : r.status; };
+  const get = async t => { const r = await fetch(`${base}/o/${t.repeat(20)}/data`); return r.ok ? (await r.json()).config : r.status; };
   const rings = await get('b'), steps = await get('c');
-  assert.equal(rings.name, 'Fitness Rings'); assert.equal(rings.style.bg, '#123456'); assert.equal(rings.modules.length, 1); assert.equal(rings.modules[0].caption.enabled, false);
+  assert.equal(rings.style.bg, '#123456'); assert.equal(rings.modules.length, 1); assert.equal(rings.modules[0].caption.enabled, false);
   assert.deepEqual(rings.modules[0].rings.map(r => [r.label, r.goal]), [['Move', 500], ['Exercise', 30], ['Active', 10]]);
-  assert.equal(steps.name, 'Steps'); assert.equal(steps.modules[0].label, 'Walked');
+  assert.equal(steps.modules[0].label, 'Walked');
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'users/legacy/readings.json'), 'utf8'), /sleep/);   // health data the overlays don't use is gone from disk
   assert.equal(await get('a'), 404);   // neither rings nor steps
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'users/legacy/config.json.old'))).sources.length, 3);
   const body = JSON.stringify({ steps: [{ count: 42, start_time: iso(Date.now() - 60000), end_time: iso(Date.now()) }] });
@@ -307,7 +310,7 @@ test('after an upgrade old links keep working, and SIGTERM saves readings that a
 test('overlays show the Watch rings and goals, or stand-ins when the phone has none', () => {
   reset();
   const [rings, steps] = me.cfg.sources, day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
-  assert.equal(S.overlayData(me, rings).error, 'waiting');
+  assert.equal(S.overlayData(me, rings).ok, false);
   ingest({ steps: [{ count: 300, start_time: iso(Date.now() - 2000), end_time: iso(Date.now() - 1000) }], active_calories: [{ kcal: 50, start_time: iso(Date.now() - 2000), end_time: iso(Date.now() - 1000) }] });
   assert.equal(S.overlayData(me, steps).metrics.steps.sum, 300);
   assert.equal(S.overlayData(me, rings).metrics.move.sum, 50);

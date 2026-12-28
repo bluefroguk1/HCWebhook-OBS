@@ -34,7 +34,7 @@ const config = {
   twitchUrl: 'https://id.twitch.tv',
 };
 const loginOn = () => !!(config.clientId || config.clientSecret || config.allowedUsers.length);
-const tzName = () => process.env.TZ || 'UTC';
+const TZ = (() => { const z = process.env.TZ || 'UTC'; try { new Intl.DateTimeFormat('en', { timeZone: z }); return z; } catch { return 'UTC'; } })();
 
 // ---------------------------------------------------------------- users
 // One folder per Twitch account: config.json holds the overlays and webhook secret, readings.json the health data.
@@ -48,7 +48,7 @@ function openUser(id) {
   const dir = path.join(USERS, id);
   fs.mkdirSync(dir, { recursive: true });
   const cfg = readJSON(path.join(dir, 'config.json'), {}), old = cfg.sources || [];
-  const user = { dir, cfg, store: openStore(path.join(dir, 'readings.json')), statCache: new Map(), replays: new Map(), saveT: null };
+  const user = { dir, cfg, store: openStore(path.join(dir, 'readings.json')), replays: new Map(), saveT: null };
   const setUp = old.length === 2 && old[0].kind === 'rings' && old[1].kind === 'steps';
   if (!setUp && old.length) writeJSON(path.join(dir, 'config.json.old'), cfg);   // from when people built their own overlays
   if (!setUp) cfg.sources = twoOverlays(old);
@@ -111,53 +111,41 @@ async function twitchUser(code) {
 }
 
 // ---------------------------------------------------------------- readings store
-// Everything the phone has sent, per kind of data, keyed by the interval it covers so that a resent reading
+// The readings the overlays use, per kind of data, keyed by the interval it covers so that a resent reading
 // replaces the old one instead of adding to it. Only a few days are kept.
 const KEEP_MS = 3 * 864e5, MAX_RECS = 6000;
+const KINDS = { steps: 'count', active_calories: 'kcal', exercise_sessions: 'duration_seconds' };   // kind -> the field holding its number. Other health data is not stored.
+const KEPT = [...Object.keys(KINDS), 'activity_rings'];
+const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
 function openStore(file) {
   const store = readJSON(file, {});
-  store.metrics = store.metrics || {};      // kind -> { recs: { 's|e': { s, e, v, x? } } }
-  store.last = store.last || null;          // { t, platform, kinds: { steps: 3 } }
-  store.seen = store.seen || {};            // every kind of data the app has ever sent, so it shows zero, not an error, once its readings are deleted
-  for (const l of store.log || []) for (const k of Object.keys(l.kinds || {})) store.seen[k] = Math.max(store.seen[k] || 0, l.t);
+  const outdated = 'raw' in store;          // from when every kind of data was stored
+  store.metrics = pick(store.metrics || {}, Object.keys(KINDS));   // kind -> { recs: { 's|e': { s, e, v, t } } }
   store.rings = store.rings || {};          // date -> Apple Activity ring totals and goals
   store.log = store.log || [];              // recent deliveries, newest first
-  store.raw = store.raw || [];              // last few raw payloads (trimmed), to see exactly what the app sends
-  delete store.metrics.activity_rings;      // an older version stored the ring block as if it were a metric
+  store.last = store.last || null;          // { t, platform, kinds: { steps: 3 } }
+  for (const l of [store.last, ...store.log]) if (l) l.kinds = pick(l.kinds || {}, KEPT);
+  store.seen = pick(store.seen || {}, KEPT);   // when each kind last arrived, so it shows zero, not "--", once its readings are deleted
+  store.payloads = store.payloads || [];    // last few deliveries (trimmed), to see exactly what the app sends
+  store.hashes = store.hashes || [];        // recent deliveries' checksums
+  delete store.raw;
+  if (outdated) writeJSON(file, store);     // remove the rest from disk now, not at the next sync
   return store;
 }
 const persist = user => { if (user.saveT) return; user.saveT = setTimeout(() => { user.saveT = null; try { writeJSON(path.join(user.dir, 'readings.json'), user.store); } catch (e) { console.error('Could not save readings:', e.message); } }, 2000); };
 
-const INCREMENTAL = new Set(['steps', 'distance', 'active_calories', 'total_calories', 'flights_climbed']);
-const TIME_FIELDS = new Set(['time', 'timestamp', 'start_time', 'end_time', 'start', 'end', 'date', 'datetime']);
-const VALUE_FIELD = { steps: 'count', heart_rate: 'bpm', resting_heart_rate: 'bpm', active_calories: 'kcal', total_calories: 'kcal', distance: 'meters', exercise_sessions: 'duration_seconds' };
-const VALUE_GUESS = ['count', 'bpm', 'kcal', 'meters', 'kg', 'value', 'percentage', 'percent', 'duration_seconds', 'duration_minutes'];
 const ms = x => { const t = typeof x === 'number' ? (x < 1e12 ? x * 1000 : x) : Date.parse(x); return Number.isFinite(t) ? t : null; };
 const num = x => { const n = typeof x === 'string' && x.trim() !== '' ? +x : x; return typeof n === 'number' && Number.isFinite(n) ? n : null; };
 
-// One item of one array in the payload, e.g. { count: 812, start_time, end_time } or { bpm: 64, time }.
+// One item of one array in the payload, e.g. { count: 812, start_time, end_time }.
 function readItem(kind, it) {
   if (!it || typeof it !== 'object') return null;
-  if (kind === 'sleep' && it.session_end_time) {   // iOS: one item per night, with stages; time asleep = everything but AWAKE
-    const e = ms(it.session_end_time), dur = num(it.duration_seconds);
-    if (e == null || !dur) return null;
-    const stages = Array.isArray(it.stages) ? it.stages : [];
-    const awake = stages.filter(x => /awake/i.test(x && x.stage)).reduce((a, x) => a + (num(x.duration_seconds) || 0), 0);
-    return { s: e - dur * 1000, e, v: Math.max(0, dur - awake) / 60 };   // minutes
-  }
-  const f = VALUE_FIELD[kind], fields = Object.keys(it);
-  let key = f && num(it[f]) != null ? f : VALUE_GUESS.find(k => num(it[k]) != null);
-  if (!key) key = fields.find(k => !TIME_FIELDS.has(k) && num(it[k]) != null);
-  const s = ms(it.start_time ?? it.start ?? it.time ?? it.timestamp ?? it.date), e = ms(it.end_time ?? it.end ?? it.time ?? it.timestamp ?? it.date) ?? s;
-  if (s == null) return null;
-  let v = key ? num(it[key]) : null;
-  if (v == null) { if (kind === 'sleep' && e > s) v = (e - s) / 60000; else return null; }   // sleep: minutes between start and end
-  const r = { s, e: Math.max(e ?? s, s), v };
-  if (kind === 'exercise_sessions') r.x = { type: it.type, km: num(it.distance_meters) != null ? it.distance_meters / 1000 : undefined, kcal: num(it.active_calories_kcal) };
-  return r;
+  const v = num(it[KINDS[kind]]), s = ms(it.start_time ?? it.start ?? it.time ?? it.timestamp ?? it.date);
+  if (v == null || s == null) return null;
+  return { s, e: Math.max(ms(it.end_time ?? it.end) ?? s, s), v };
 }
 
-function ingest(user, payload, meta = {}) {
+function ingest(user, payload) {
   const { store } = user;
   const items = Array.isArray(payload) ? payload : [payload];
   const kinds = {}, now = Date.now();
@@ -165,16 +153,13 @@ function ingest(user, payload, meta = {}) {
   for (const p of items) {
     if (!p || typeof p !== 'object') continue;
     if (typeof p.platform === 'string') platform = p.platform.slice(0, 20);
-    for (const [kind, arr] of Object.entries(p)) {
-      if (!Array.isArray(arr) || !/^[a-z][a-z0-9_]{0,40}$/i.test(kind)) continue;
-      if (kind === 'activity_rings') {   // the Watch's own Move / Exercise / Stand totals and goals
-        for (const r of arr) {
-          if (!r || typeof r.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) continue;
-          store.rings[r.date] = { t: now, move: num(r.move_kilocalories), moveGoal: num(r.move_goal_kilocalories), exercise: num(r.exercise_minutes), exerciseGoal: num(r.exercise_goal_minutes), stand: num(r.stand_hours), standGoal: num(r.stand_goal_hours) };
-          kinds[kind] = (kinds[kind] || 0) + 1;
-        }
-        continue;
-      }
+    for (const r of Array.isArray(p.activity_rings) ? p.activity_rings : []) {   // the Watch's own Move / Exercise / Stand totals and goals
+      if (!r || typeof r.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) continue;
+      store.rings[r.date] = { t: now, move: num(r.move_kilocalories), moveGoal: num(r.move_goal_kilocalories), exercise: num(r.exercise_minutes), exerciseGoal: num(r.exercise_goal_minutes), stand: num(r.stand_hours), standGoal: num(r.stand_goal_hours) };
+      kinds.activity_rings = (kinds.activity_rings || 0) + 1;
+    }
+    for (const kind of Object.keys(KINDS)) {
+      const arr = p[kind]; if (!Array.isArray(arr)) continue;
       const m = store.metrics[kind] = store.metrics[kind] || { recs: {} };
       const dayBuckets = arr.filter(x => x && ms(x.end_time) - ms(x.start_time) >= 20 * 36e5).length;
       for (const it of arr) {
@@ -182,105 +167,65 @@ function ingest(user, payload, meta = {}) {
         // iOS: a single whole-day bucket holds only what is new since the last sync, so add it to the stored one.
         // Several day buckets are a full re-sync with complete totals, so they replace.
         const old = m.recs[r.s + '|' + r.e];
-        if (old && p.platform === 'ios' && INCREMENTAL.has(kind) && r.e - r.s >= 20 * 36e5 && dayBuckets < 2) r.v += old.v;
+        if (old && p.platform === 'ios' && kind !== 'exercise_sessions' && r.e - r.s >= 20 * 36e5 && dayBuckets < 2) r.v += old.v;
         m.recs[r.s + '|' + r.e] = r; kinds[kind] = (kinds[kind] || 0) + 1; }
       const keys = Object.keys(m.recs);
       if (keys.length > MAX_RECS) { keys.sort((a, b) => m.recs[a].e - m.recs[b].e).slice(0, keys.length - MAX_RECS).forEach(k => delete m.recs[k]); }
     }
   }
   for (const d of Object.keys(store.rings)) if (now - Date.parse(d) > 8 * 864e5) delete store.rings[d];
-  for (const [kind, m] of Object.entries(store.metrics)) {   // forget what is older than a few days
-    const newest = new Set(Object.keys(m.recs).sort((a, b) => m.recs[b].e - m.recs[a].e).slice(0, 30));   // always keep the latest few, however old
-    for (const [k, r] of Object.entries(m.recs)) if (now - r.e > KEEP_MS && !newest.has(k)) delete m.recs[k];
-    if (!Object.keys(m.recs).length && !kinds[kind]) delete store.metrics[kind];
-  }
+  for (const m of Object.values(store.metrics)) for (const [k, r] of Object.entries(m.recs)) if (now - r.e > KEEP_MS) delete m.recs[k];
   for (const k of Object.keys(kinds)) store.seen[k] = now;
   store.last = { t: now, platform, kinds };
   store.log.unshift({ t: now, platform, kinds }); store.log.length = Math.min(store.log.length, 20);
-  store.raw.unshift({ t: now, body: meta.raw }); store.raw.length = Math.min(store.raw.length, 3);
-  user.statCache.clear(); persist(user);
+  store.payloads.unshift({ t: now, body: JSON.stringify(items.map(p => pick(p || {}, ['timestamp', 'platform', ...KEPT]))).slice(0, 20000) }); store.payloads.length = Math.min(store.payloads.length, 3);
+  persist(user);
   return kinds;
 }
 
-// ---------------------------------------------------------------- what the app can send
-const UNITS = { ring_move: 'kcal', ring_exercise: 'min', ring_stand: 'h', flights_climbed: '', steps: '', heart_rate: 'bpm', resting_heart_rate: 'bpm', active_calories: 'kcal', total_calories: 'kcal', distance: 'm', exercise_minutes: 'min', sleep: 'min', weight: 'kg', oxygen_saturation: '%', vo2_max: 'ml/kg/min' };
-
-// Kinds derived from others. Health Connect has no "exercise minutes" ring, so it is the time spent in logged workouts.
-const DERIVED = { exercise_minutes: { from: 'exercise_sessions', f: r => r.v / 60 } };
-const RING = { ring_move: ['move', 'moveGoal'], ring_exercise: ['exercise', 'exerciseGoal'], ring_stand: ['stand', 'standGoal'] };
-const available = ({ store }) => {
-  const ids = new Set(Object.keys(store.metrics).filter(k => Object.keys(store.metrics[k].recs).length));
-  if (Object.keys(store.rings).length || store.seen.activity_rings) Object.keys(RING).forEach(k => ids.add(k));
-  for (const k of Object.keys(store.seen)) if (k !== 'activity_rings') ids.add(k);
-  for (const [d, o] of Object.entries(DERIVED)) if (ids.has(o.from)) ids.add(d);
-  return ids;
-};
-const recsOf = ({ store }, id) => {
-  const d = DERIVED[id];
-  if (d) return Object.values((store.metrics[d.from] || { recs: {} }).recs).map(r => ({ ...r, v: d.f(r) }));
-  return Object.values((store.metrics[id] || { recs: {} }).recs);
-};
-
-// ---------------------------------------------------------------- stats for one kind of data
+// ---------------------------------------------------------------- today's numbers
 // Start of the current day in `tz`, correct on days the clocks change.
 function startOfDay(tz, now = new Date()) {
-  try {
-    const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const wall = d => { const p = Object.fromEntries(fmt.formatToParts(d).map(x => [x.type, x.value])); return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second); };
-    const offset = d => wall(d) - Math.floor(d.getTime() / 1000) * 1000;   // zone offset at that instant
-    const local = wall(now), midnight = local - local % 864e5;
-    return new Date(midnight - offset(new Date(midnight - offset(now))));
-  } catch { return new Date(now.getTime() - now.getTime() % 864e5); }   // unknown zone: UTC midnight
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const wall = d => { const p = Object.fromEntries(fmt.formatToParts(d).map(x => [x.type, x.value])); return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second); };
+  const offset = d => wall(d) - Math.floor(d.getTime() / 1000) * 1000;   // zone offset at that instant
+  const local = wall(now), midnight = local - local % 864e5;
+  return new Date(midnight - offset(new Date(midnight - offset(now))));
 }
-const dayIn = (ts, zone) => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(ts)); } catch { return new Date(ts).toISOString().slice(0, 10); } };
-const hourIn = (ts, zone) => { try { return +new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hour12: false }).format(new Date(ts)) % 24; } catch { return new Date(ts).getUTCHours(); } };
+// Tells whether a reading belongs to today, by its middle. 36 hours after midnight is always tomorrow, even when the clocks change.
+const inToday = () => { const from = +startOfDay(TZ), to = +startOfDay(TZ, new Date(from + 36 * 36e5)); return r => { const mid = (r.s + r.e) / 2; return mid >= from && mid < to; }; };
+const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }), hourFormat = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hour12: false });
 
 // Add up readings without counting anything twice: where they overlap, only the most recently received counts.
 function totalOf(recs) {
-  if (recs.every(r => r.e === r.s)) return recs.reduce((a, r) => a + r.v, 0);   // single moments, e.g. heart rate: nothing to overlap
   const order = [...recs].sort((a, b) => (b.t || 0) - (a.t || 0) || (b.e - b.s) - (a.e - a.s) || b.v - a.v), taken = [];
   for (const r of order) if (!taken.some(x => r.s < x.e && x.s < r.e)) taken.push(r);
   return taken.reduce((a, r) => a + r.v, 0);
 }
 
-function metricStats(user, id) {
-  const { store, statCache } = user;
-  const hit = statCache.get(id);
-  if (hit && Date.now() - hit.t < 3000) return hit.v;
-  const zone = tzName(), today = dayIn(Date.now(), zone), all = recsOf(user, id).sort((a, b) => a.e - b.e || a.s - b.s);
-  let v;
-  if (!available(user).has(id)) v = { error: 404 };
-  else if (RING[id]) {   // ring totals come ready-made from the phone, with the goal you set on the Watch
-    const [f, g] = RING[id], days = Object.keys(store.rings).sort(), cur = store.rings[today], last = store.rings[days[days.length - 1]];
-    const val = cur && cur[f] != null ? cur[f] : 0;
-    v = { n: cur ? 1 : 0, unit: UNITS[id], sum: val, hours: val, spark: [], latest: (cur || last) ? { value: val, t: new Date((cur || last).t).toISOString() } : undefined };
-    if (last && last[g]) v.goal = (cur && cur[g]) || last[g];
-  } else {
-    const mid = r => (r.s + r.e) / 2;
-    const pts = all.filter(r => dayIn(mid(r), zone) === today);   // only today counts towards totals
-    const last = all[all.length - 1], day = all.filter(r => Date.now() - r.e < 864e5), vals = day.map(r => r.v), step = Math.max(1, Math.ceil(day.length / 48));
-    const hrs = new Set(); pts.filter(r => r.v > 0 && r.e - r.s <= 90 * 60000).forEach(r => { hrs.add(hourIn(r.s, zone)); hrs.add(hourIn(r.e, zone)); });
-    v = {
-      n: pts.length, unit: UNITS[id] ?? '',
-      sum: totalOf(pts),                       // nothing recorded yet today is a real zero, not "no data"
-      hours: hrs.size,                         // hours with any activity today
-      spark: day.map(r => r.v).filter((_, i) => i % step === 0),
-    };
-    if (last) v.latest = { value: last.v, t: new Date(last.e).toISOString() };
-    if (vals.length) { v.avg = vals.reduce((a, b) => a + b, 0) / vals.length; v.min = Math.min(...vals); v.max = Math.max(...vals); }
-    if (id === 'exercise_sessions') v.sum = pts.length;   // how many workouts today
+// The numbers for one ring or for steps. Rings use the Watch's own totals while there are any, otherwise the closest kind the phone sends.
+const KIND_FOR = { move: 'active_calories', exercise: 'exercise_sessions', stand: 'steps', steps: 'steps' };
+function statsFor({ store }, key) {
+  const days = Object.keys(store.rings).sort(), kind = KIND_FOR[key], v = {};   // left empty for a kind never sent: the overlay shows "--"
+  if (key !== 'steps' && days.length) {
+    const cur = store.rings[dayFormat.format(new Date())] || {}, last = store.rings[days.at(-1)], goal = key + 'Goal';
+    v.sum = v.hours = cur[key] ?? 0;
+    v.goal = cur[goal] || last[goal] || undefined;
+  } else if (store.seen[kind]) {
+    const all = Object.values((store.metrics[kind] || { recs: {} }).recs), today = all.filter(inToday());
+    const hours = new Set();   // hours with any activity today
+    for (const r of today) if (r.v > 0 && r.e - r.s <= 90 * 60000) for (const t of [r.s, Math.max(r.s, r.e - 1)]) hours.add(hourFormat.format(t));   // 09:00 to 10:00 is one hour, not two
+    const total = totalOf(today), last = all.reduce((a, r) => (!a || r.e > a.e ? r : a), null);
+    v.sum = key === 'exercise' ? total / 60 : total;   // workouts are in seconds
+    v.hours = hours.size;
+    if (last) v.latest = { t: new Date(Math.min(last.e, last.t || last.e)).toISOString() };   // a whole-day reading ends tonight, so use when it arrived
   }
-  statCache.set(id, { t: Date.now(), v });
   return v;
 }
 
-// Where each number on an overlay comes from: the first kind the phone has sent, else the last one listed.
-const SOURCES = { move: ['ring_move', 'active_calories'], exercise: ['ring_exercise', 'exercise_minutes'], stand: ['ring_stand', 'steps'], steps: ['steps'] };
-const sourceOf = (user, key) => { const ids = SOURCES[key], have = available(user); return ids.find(i => have.has(i)) || ids[ids.length - 1]; };
-
 // ---------------------------------------------------------------- overlays
 const MODULES = {
-  rings: () => ({ type: 'rings', size: 170, thickness: 15, caption: { enabled: true, cycleSec: 4 }, rings: [
+  rings: () => ({ type: 'rings', caption: { enabled: true }, rings: [
     { key: 'move', label: 'Move', color: '#fa114f', goal: 500, unit: 'KCAL', agg: 'sum' },
     { key: 'exercise', label: 'Exercise', color: '#a6ff00', goal: 30, unit: 'MIN', agg: 'sum' },
     { key: 'stand', label: 'Stand', color: '#00d4ff', goal: 12, unit: 'HRS', agg: 'hours' }] }),   // goals are used when the phone sends none
@@ -288,70 +233,50 @@ const MODULES = {
 };
 const newOverlay = kind => ({
   kind, id: rnd(4), token: rnd(10), name: kind === 'rings' ? 'Fitness Rings' : 'Steps',
-  style: { bg: '#000000', bgOpacity: 0.72, radius: 22, padding: 16, margin: 30, scale: 1, font: 'rounded', text: '#ffffff' },
-  behavior: { refreshSec: 15, introSweep: true, introSpeed: 1, celebrate: true, celebrateText: 'Rings closed!', numberFlow: true, numberMs: 900, numberContinuous: false },
+  style: { bg: '#000000', bgOpacity: 0.72 },
+  behavior: { celebrate: true },
   modules: [MODULES[kind]()],
 });
-const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
+
+// Copies the settings people can change, and nothing else, so anything unexpected in `from` is ignored.
+function copyLook(overlay, from, was = from?.modules?.[0]) {
+  const copy = (to, src, keys = Object.keys(to)) => { for (const k of keys) if (src && typeof src[k] === typeof to[k]) to[k] = src[k]; };
+  const m = overlay.modules[0];
+  copy(overlay.style, from?.style); copy(overlay.behavior, from?.behavior);
+  if (m.type === 'metric') return copy(m, was, ['label', 'color', 'size', 'showLabel', 'showUpdated', 'countUp', 'thousands']);
+  copy(m.caption, was?.caption);
+  for (const r of m.rings) copy(r, Array.isArray(was?.rings) && was.rings.find(x => x?.key === r.key), ['label', 'color', 'goal']);
+}
 
 // Everyone has exactly two overlays. The first matching ones from earlier versions keep their URL and look.
 function twoOverlays(old) {
   const isRings = m => m.type === 'rings', isSteps = m => m.type === 'metric' && (m.metric || m.guess) === 'steps';
-  const find = (is, not = () => false) => { const all = old.filter(o => o.modules.some(is) && !o.modules.some(not)); return all.find(o => o.modules.length === 1) || all[0]; };
-  const adopt = (kind, from, is) => {
-    const o = newOverlay(kind); if (!from) return o;
-    const m = o.modules[0], was = from.modules.find(is);
-    Object.assign(o, pick(from, ['id', 'token'])); Object.assign(o.style, pick(from.style || {}, Object.keys(o.style))); Object.assign(o.behavior, pick(from.behavior || {}, Object.keys(o.behavior)));
-    if (kind === 'steps') Object.assign(m, pick(was, ['label', 'color', 'size', 'showLabel', 'showUpdated', 'countUp', 'thousands']));
-    else {
-      Object.assign(m.caption, pick(was.caption || {}, ['enabled']));
-      for (const r of m.rings) Object.assign(r, pick((was.rings || []).find(x => x.key === r.key) || {}, ['label', 'color', 'goal']));
-    }
+  const adopt = (kind, is, not = () => false) => {
+    const all = old.filter(o => o.modules.some(is) && !o.modules.some(not)), from = all.find(o => o.modules.length === 1) || all[0], o = newOverlay(kind);
+    if (from) { Object.assign(o, pick(from, ['id', 'token'])); copyLook(o, from, from.modules.find(is)); }
     return o;
   };
-  return [adopt('rings', find(isRings), isRings), adopt('steps', find(isSteps, isRings), isSteps)];
+  return [adopt('rings', isRings), adopt('steps', isSteps, isRings)];
 }
 
-const numbersOf = src => src.modules[0].rings || src.modules;
 const DEMO = { steps: 6400, move: 610, exercise: 21, stand: 9 };
 function overlayData(user, src, demo) {
-  if (!demo && !user.store.last) return { ok: false, error: 'waiting' };   // nothing has arrived from the phone yet
-  const stat = key => demo ? { sum: DEMO[key], hours: DEMO[key], latest: { value: DEMO[key], t: new Date(Date.now() - 3 * 60000).toISOString() } } : metricStats(user, sourceOf(user, key));
-  return { ok: true, replay: user.replays.get(src.id) || 0, metrics: Object.fromEntries(numbersOf(src).map(r => [r.key, stat(r.key)])) };
+  const config = pick(src, ['style', 'behavior', 'modules']);
+  if (!demo && !user.store.last) return { ok: false, config };   // nothing has arrived from the phone yet
+  const stat = key => demo ? { sum: DEMO[key], hours: DEMO[key], latest: { t: new Date(Date.now() - 3 * 60000).toISOString() } } : statsFor(user, key);
+  return { ok: true, config, replay: user.replays.get(src.id) || 0, metrics: Object.fromEntries((src.modules[0].rings || src.modules).map(r => [r.key, stat(r.key)])) };
 }
 
 // ---------------------------------------------------------------- http helpers
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const send = (res, code, body, headers = {}) => { const isObj = typeof body === 'object' && !Buffer.isBuffer(body); res.writeHead(code, { 'Cache-Control': 'no-store', ...(isObj ? { 'Content-Type': 'application/json' } : {}), ...headers }); res.end(isObj ? JSON.stringify(body) : body); };
 const redirect = (res, to, ...set) => send(res, 302, '', { Location: to, 'Set-Cookie': set });
 const rawBody = (req, max) => new Promise((ok, no) => { let b = ''; req.setEncoding('utf8'); req.on('data', c => { b += c; if (b.length > max) { no(new Error('too large')); req.destroy(); } }); req.on('end', () => ok(b)); req.on('error', no); });
-const body = async req => JSON.parse(await rawBody(req, 1e6) || '{}');
+const body = async req => JSON.parse(await rawBody(req, 1e5) || '{}');
 function serveFile(res, file) {
   const f = path.normalize(path.join(PUB, file));
   if (!f.startsWith(PUB + path.sep) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) return send(res, 404, 'Not found');
   send(res, 200, fs.readFileSync(f), { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' });
-}
-const publicSource = s => ({ id: s.id, token: s.token, name: s.name, style: s.style, behavior: s.behavior, modules: s.modules });
-const isObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
-const validOverlay = b => isObj(b) && [b.style, b.behavior].every(x => x === undefined || isObj(x))
-  && (b.modules === undefined || (Array.isArray(b.modules) && b.modules.length === 1 && isObj(b.modules[0]) && (b.modules[0].caption === undefined || isObj(b.modules[0].caption))));
-const clean = (o, depth = 0) => { // strip prototype-pollution keys from client JSON
-  if (depth > 8) return undefined;
-  if (Array.isArray(o)) return o.slice(0, 200).map(x => clean(x, depth + 1));
-  if (o && typeof o === 'object') { const r = {}; for (const k of Object.keys(o)) if (!['__proto__', 'constructor', 'prototype'].includes(k)) r[k] = clean(o[k], depth + 1); return r; }
-  return typeof o === 'string' ? o.slice(0, 500) : o;
-};
-
-// ---------------------------------------------------------------- connection status
-// Connected = the phone has sent something.
-const agoText = t => { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 2880 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
-function connectionStatus(user) {
-  const l = user.store.last;
-  return {
-    connected: !!l, url: l ? `Last data ${agoText(l.t)}${l.platform ? ' (' + l.platform + ')' : ''}` : '',
-    reason: l ? '' : 'No data yet. Copy your webhook address from Settings into the HC Webhook app, then run a sync.',
-    recent: user.store.log.slice(0, 5),
-  };
 }
 
 // ---------------------------------------------------------------- routes
@@ -378,20 +303,18 @@ const server = http.createServer(async (req, res) => {
       try { payload = JSON.parse(raw || 'null'); } catch { return send(res, 400, { error: 'Body is not JSON' }); }
       if (!payload || typeof payload !== 'object') return send(res, 400, { error: 'Expected a JSON object' });
       const sig = crypto.createHash('sha1').update(raw).digest('hex');   // a resent identical delivery (a retry) must not be counted twice
-      store.hashes = store.hashes || [];
       if (store.hashes.includes(sig)) return send(res, 200, { ok: true, duplicate: true });
+      const kinds = ingest(user, payload);
       store.hashes.unshift(sig); store.hashes.length = Math.min(store.hashes.length, 60);
-      const kinds = ingest(user, payload, { raw: raw.length > 20000 ? raw.slice(0, 20000) + ' …' : raw });
       return send(res, 200, { ok: true, stored: kinds });
     }
 
     // ---- public overlay routes (token = capability URL, read-only)
-    let m = p.match(/^\/o\/([a-f0-9]{20})(?:\/(config|data))?$/);
+    let m = p.match(/^\/o\/([a-f0-9]{20})(\/data)?$/);
     if (m) {
       let src; const user = [...users.values()].find(x => (src = x.cfg.sources.find(s => s.token === m[1])));
       if (!src) return send(res, 404, '');   // blank, because an error message would show up on stream
       if (!m[2]) return serveFile(res, 'overlay.html');
-      if (m[2] === 'config') return send(res, 200, publicSource(src));
       return send(res, 200, overlayData(user, src, u.searchParams.get('demo') === '1'));
     }
 
@@ -433,34 +356,26 @@ const server = http.createServer(async (req, res) => {
         sources: cfg.sources,
         login: session.login, hook: { path: '/hook/' + cfg.hook },
       });
-      if (p === '/api/test' && req.method === 'POST') return send(res, 200, connectionStatus(user));
-      if (p === '/api/stats') return send(res, 200, { now: Date.now(), tz: tzName(), rings: store.rings, stats: Object.fromEntries([...available(user)].map(id => { const v = metricStats(user, id); return [id, { today: v.sum, n: v.n, hours: v.hours, latest: v.latest, goal: v.goal, avg24h: v.avg, min24h: v.min, max24h: v.max }]; })) });
+      if (p === '/api/syncs') return send(res, 200, { last: store.last, recent: store.log.slice(0, 5) });
       if (p === '/api/clear' && req.method === 'POST') {   // wipe stored readings (e.g. the app's test samples); overlays and the webhook address stay
-        for (const k of Object.keys(store.metrics)) delete store.metrics[k];
-        for (const d of Object.keys(store.rings)) delete store.rings[d];
-        store.raw.length = 0; user.statCache.clear(); persist(user);
+        store.metrics = {}; store.rings = {}; store.payloads = []; persist(user);
         return send(res, 200, { ok: true });
       }
       if (p === '/api/adjust' && req.method === 'POST') {   // correct today's running total, e.g. {"kind":"steps","add":420}
-        const b = await body(req), m = store.metrics[b.kind], add = num(b.add);
-        const today = dayIn(Date.now(), tzName());
-        const rec = m && Object.values(m.recs).find(r => dayIn((r.s + r.e) / 2, tzName()) === today && r.e - r.s >= 20 * 36e5);
+        const b = await body(req), m = store.metrics[b.kind], add = num(b.add), today = inToday();
+        const rec = Object.hasOwn(KINDS, b.kind) && m && Object.values(m.recs).find(r => today(r) && r.e - r.s >= 20 * 36e5);
         if (!rec || add == null) return send(res, 400, { error: 'No whole-day total for that kind today, or no number given' });
-        rec.v += add; user.statCache.clear(); persist(user);
+        rec.v += add; persist(user);
         return send(res, 200, { ok: true, total: rec.v });
       }
-      if (p === '/api/payloads') return send(res, 200, { payloads: store.raw });
+      if (p === '/api/payloads') return send(res, 200, { payloads: store.payloads });
       m = p.match(/^\/api\/sources\/([a-f0-9]{8})(\/regenerate|\/replay)?$/);
       if (m) {
         const s = cfg.sources.find(x => x.id === m[1]); if (!s) return send(res, 404, { error: 'Not found' });
         if (m[2] === '/replay' && req.method === 'POST') { user.replays.set(s.id, Date.now()); return send(res, 200, { ok: true }); }   // OBS picks it up on its next refresh
         if (m[2] === '/regenerate' && req.method === 'POST') { s.token = rnd(10); save(user); return send(res, 200, s); }
         if (!m[2] && req.method === 'PUT') {
-          const b = clean(await body(req));
-          if (!validOverlay(b)) return send(res, 400, { error: 'Invalid overlay' });
-          const was = s.modules[0], now = b.modules ? b.modules[0] : {};
-          Object.assign(s.style, b.style); Object.assign(s.behavior, b.behavior);
-          s.modules = [{ ...was, ...now, ...pick(was, ['type', 'key', 'agg', 'rings']) }];   // what an overlay shows is fixed, only its look can change
+          copyLook(s, await body(req));
           save(user); return send(res, 200, { ok: true });
         }
       }
@@ -497,4 +412,4 @@ if (require.main === module) {
   // As PID 1 in a container node ignores these signals unless handled. A pending save still runs before the process exits.
   for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => server.close());
 }
-module.exports = { startOfDay, totalOf, clean, validOverlay, metricStats, overlayData, ingest, readItem, server, config, users, openUser, userIdOf };
+module.exports = { startOfDay, totalOf, copyLook, statsFor, overlayData, ingest, readItem, server, config, users, openUser, userIdOf };
