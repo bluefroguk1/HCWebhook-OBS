@@ -49,9 +49,10 @@ test('clean strips prototype keys and limits depth and string length', () => {
 
 test('validOverlay rejects shapes that would break the editor', () => {
   assert.equal(validOverlay({ modules: [null] }), false);
-  assert.equal(validOverlay({ modules: [{ type: 'rings' }] }), false);
+  assert.equal(validOverlay({ modules: [] }), false);
+  assert.equal(validOverlay({ modules: [{ caption: 1 }] }), false);
   assert.equal(validOverlay([]), false);
-  assert.equal(validOverlay({ name: 'x', style: {}, behavior: {}, modules: [{ type: 'rings', rings: [] }, { type: 'metric' }] }), true);
+  assert.equal(validOverlay({ style: {}, behavior: {}, modules: [{ label: 'x' }] }), true);
 });
 
 test('readItem understands the documented shapes and ignores junk', () => {
@@ -211,16 +212,18 @@ test('a malformed address gets a 400 and the server keeps running', async () => 
   await new Promise(r => server.close(r));
 });
 
-test('names survive a character split across chunks, and a link only changes on POST', async () => {
+test('labels survive a character split across chunks, and a link only changes on POST', async () => {
   await new Promise(r => server.listen(0, r));
   const { port } = server.address(), base = 'http://127.0.0.1:' + port, headers = { 'Content-Type': 'application/json', Cookie: (await login(base, 'streamer')).cookie };
-  const buf = Buffer.from(JSON.stringify({ name: 'Café' })), cut = buf.indexOf(0xc3) + 1;   // in the middle of the é
-  const req = http.request({ port, host: '127.0.0.1', path: '/api/sources', method: 'POST', headers });
+  const buf = Buffer.from(JSON.stringify({ modules: [{ label: 'Café', key: 'weight', type: 'rings' }] })), cut = buf.indexOf(0xc3) + 1;   // in the middle of the é
+  const s = me.cfg.sources[1], token = s.token;
+  const req = http.request({ port, host: '127.0.0.1', path: '/api/sources/' + s.id, method: 'PUT', headers });
   req.write(buf.subarray(0, cut)); setTimeout(() => req.end(buf.subarray(cut)), 50);
-  const [res] = await once(req, 'response'), s = JSON.parse((await res.toArray()).join(''));
-  assert.equal(s.name, 'Café');
+  const [res] = await once(req, 'response'); await res.toArray();
+  assert.equal(s.modules[0].label, 'Café');
+  assert.equal(s.modules[0].key, 'steps'); assert.equal(s.modules[0].type, 'metric');   // what an overlay shows cannot be changed
   assert.equal((await fetch(`${base}/api/sources/${s.id}/regenerate`, { headers })).status, 404);
-  assert.notEqual((await (await fetch(`${base}/api/sources/${s.id}/regenerate`, { method: 'POST', headers, body: '{}' })).json()).token, s.token);
+  assert.notEqual((await (await fetch(`${base}/api/sources/${s.id}/regenerate`, { method: 'POST', headers, body: '{}' })).json()).token, token);
   await new Promise(r => server.close(r));
 });
 
@@ -253,10 +256,10 @@ test('each account has its own overlays, readings and webhook address', async ()
   const base = 'http://127.0.0.1:' + server.address().port;
   const as = async who => { const { cookie } = await login(base, who); return async (p, method = 'GET', body = '{}') => { const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', Cookie: cookie }, ...(method === 'GET' ? {} : { body }) }); return { status: r.status, json: await r.json() }; }; };
   const a = await as('streamer'), b = await as('other');
-  const mine = (await a('/api/sources', 'POST', '{"preset":"steps"}')).json, theirs = (await b('/api/sources', 'POST', '{"preset":"steps"}')).json;
-  assert.deepEqual((await b('/api/state')).json.sources.map(s => s.id), [theirs.id]);
-  assert.equal((await b('/api/sources/' + mine.id, 'PUT', '{"name":"x"}')).status, 404);
-  assert.equal((await b('/api/sources/' + mine.id, 'DELETE')).status, 404);
+  const mine = (await a('/api/state')).json.sources[1], theirs = (await b('/api/state')).json.sources[1];
+  assert.deepEqual((await b('/api/state')).json.sources.map(s => s.name), ['Fitness Rings', 'Steps']);
+  assert.notEqual(mine.token, theirs.token);
+  assert.equal((await b('/api/sources/' + mine.id, 'PUT', '{"style":{}}')).status, 404);
 
   const hook = (await b('/api/state')).json.hook.path;
   const send = path => fetch(base + path, { method: 'POST', body: JSON.stringify({ steps: [{ count: 77, start_time: iso(Date.now() - 1000), end_time: iso(Date.now()) }] }) });
@@ -271,12 +274,15 @@ test('each account has its own overlays, readings and webhook address', async ()
 });
 
 // Runs the real server on its own folder, which holds the data of a version from before accounts existed.
-async function runOld(t) {
+async function runOld(t, env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hcobs-')), port = 20000 + Math.floor(Math.random() * 20000), put = (f, o) => fs.writeFileSync(path.join(dir, f), JSON.stringify(o));
   put('auth.json', { secret: 'x', hook: 'old-secret' });
-  put('config.json', { sources: [{ id: 'aaaaaaaa', token: 'b'.repeat(20), name: 'Old', style: {}, behavior: {}, modules: [] }] });
+  put('config.json', { sources: [
+    { id: 'aaaaaaaa', token: 'a'.repeat(20), name: 'Heart', style: {}, behavior: {}, modules: [{ type: 'metric', guess: 'hr', metric: '' }] },
+    { id: 'bbbbbbbb', token: 'b'.repeat(20), name: 'All', style: { bg: '#123456' }, behavior: {}, modules: [{ type: 'rings', display: 'bars', caption: { enabled: false }, rings: [{ key: 'stand', label: 'Active', color: '#ffffff', goal: 10 }] }, { type: 'metric', guess: 'steps', metric: '' }] },
+    { id: 'cccccccc', token: 'c'.repeat(20), name: 'My steps', style: {}, behavior: {}, modules: [{ type: 'metric', guess: 'steps', metric: '', label: 'Walked' }] }] });
   put('readings.json', { last: { t: Date.now(), platform: 'ios', kinds: {} } });
-  const child = spawn(process.execPath, [path.join(__dirname, '../server.js')], { env: { ...process.env, DATA_DIR: dir, PORT: port, HOOK_TOKEN: '' } });
+  const child = spawn(process.execPath, [path.join(__dirname, '../server.js')], { env: { ...process.env, DATA_DIR: dir, PORT: port, HOOK_TOKEN: '', ...env } });
   t.after(() => { child.kill('SIGKILL'); fs.rmSync(dir, { recursive: true, force: true }); });
   let out = ''; for await (const c of child.stdout.iterator({ destroyOnReturn: false })) { out += c; if (out.includes('listening')) break; }
   return { child, dir, base: 'http://127.0.0.1:' + port };
@@ -284,7 +290,13 @@ async function runOld(t) {
 
 test('after an upgrade old links keep working, and SIGTERM saves readings that are still waiting to be written', async t => {
   const { child, dir, base } = await runOld(t);
-  assert.equal((await (await fetch(`${base}/o/${'b'.repeat(20)}/config`)).json()).name, 'Old');
+  const get = async t => { const r = await fetch(`${base}/o/${t.repeat(20)}/config`); return r.ok ? r.json() : r.status; };
+  const rings = await get('b'), steps = await get('c');
+  assert.equal(rings.name, 'Fitness Rings'); assert.equal(rings.style.bg, '#123456'); assert.equal(rings.modules.length, 1); assert.equal(rings.modules[0].caption.enabled, false);
+  assert.deepEqual(rings.modules[0].rings.map(r => [r.label, r.goal]), [['Move', 500], ['Exercise', 30], ['Active', 10]]);
+  assert.equal(steps.name, 'Steps'); assert.equal(steps.modules[0].label, 'Walked');
+  assert.equal(await get('a'), 404);   // neither rings nor steps
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'users/legacy/config.json.old'))).sources.length, 3);
   const body = JSON.stringify({ steps: [{ count: 42, start_time: iso(Date.now() - 60000), end_time: iso(Date.now()) }] });
   assert.equal((await fetch(base + '/hook/old-secret', { method: 'POST', body })).status, 200);
   child.kill('SIGTERM');
@@ -292,10 +304,55 @@ test('after an upgrade old links keep working, and SIGTERM saves readings that a
   assert.equal(Object.values(JSON.parse(fs.readFileSync(path.join(dir, 'users/legacy/readings.json'))).metrics.steps.recs)[0].v, 42);
 });
 
+test('overlays show the Watch rings and goals, or stand-ins when the phone has none', () => {
+  reset();
+  const [rings, steps] = me.cfg.sources, day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
+  assert.equal(S.overlayData(me, rings).error, 'waiting');
+  ingest({ steps: [{ count: 300, start_time: iso(Date.now() - 2000), end_time: iso(Date.now() - 1000) }], active_calories: [{ kcal: 50, start_time: iso(Date.now() - 2000), end_time: iso(Date.now() - 1000) }] });
+  assert.equal(S.overlayData(me, steps).metrics.steps.sum, 300);
+  assert.equal(S.overlayData(me, rings).metrics.move.sum, 50);
+  ingest({ activity_rings: [{ date: day, move_kilocalories: 80, move_goal_kilocalories: 450, exercise_minutes: 12, stand_hours: 2 }] });
+  const m = S.overlayData(me, rings).metrics;
+  assert.equal(m.move.sum, 80); assert.equal(m.move.goal, 450); assert.equal(m.exercise.sum, 12); assert.equal(m.stand.hours, 2);
+});
+
+const noLogin = { PUBLIC_URL: '', TWITCH_CLIENT_ID: '', TWITCH_CLIENT_SECRET: '', ALLOWED_USERS: '' };
+test('without Twitch settings there is no login, and the old overlays and address are used', async t => {
+  const { base } = await runOld(t, noLogin);
+  assert.match(await (await fetch(base + '/')).text(), /id="settings"/);
+  const st = await (await fetch(base + '/api/state')).json();
+  assert.equal(st.login, null); assert.equal(st.hook.path, '/hook/old-secret'); assert.equal(st.sources[1].modules[0].label, 'Walked');
+  assert.equal((await fetch(base + '/auth/login', { redirect: 'manual' })).headers.get('location'), '/');
+  const put = type => fetch(`${base}/api/sources/${st.sources[0].id}`, { method: 'PUT', headers: { 'Content-Type': type }, body: '{"style":{"bg":"#abcdef"}}' });
+  assert.equal((await put('text/plain')).status, 415);   // what another website could send
+  assert.equal((await put('application/json')).status, 200);
+});
+
+test('half-finished login settings, or an old password, stop the app instead of leaving it open', async () => {
+  for (const env of [{ ...noLogin, ALLOWED_USERS: 'streamer' }, { ...noLogin, STUDIO_PASSWORD: 'pw' }]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hcobs-'));
+    const child = spawn(process.execPath, [path.join(__dirname, '../server.js')], { env: { ...process.env, DATA_DIR: dir, PORT: 0, ...env } });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+    assert.equal((await once(child, 'exit'))[0], 1); clearTimeout(timer); fs.rmSync(dir, { recursive: true });
+  }
+});
+
+test('Replay Animations reaches only the overlay it was pressed for', async () => {
+  await new Promise(r => server.listen(0, r));
+  const base = 'http://127.0.0.1:' + server.address().port, { cookie } = await login(base, 'streamer'), [rings, steps] = me.cfg.sources;
+  ingest({ steps: [] });
+  const replay = async s => (await (await fetch(`${base}/o/${s.token}/data`)).json()).replay;
+  assert.equal(await replay(rings), 0);
+  assert.equal((await fetch(`${base}/api/sources/${rings.id}/replay`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: '{}' })).status, 200);
+  assert.ok(await replay(rings) > 0); assert.equal(await replay(steps), 0);
+  await new Promise(r => server.close(r));
+});
+
 test('data from before accounts goes to the first allowed user, and to nobody else', async () => {
   await new Promise(r => server.listen(0, r));
   const base = 'http://127.0.0.1:' + server.address().port;
-  const old = openUser('legacy'); old.cfg.sources.push({ id: 'aaaaaaaa', token: 'c'.repeat(20), name: 'Old', modules: [] });
+  const old = openUser('legacy');
+  openUser(userIdOf('id-first'));   // logged in once before being put first in the list
   config.allowedUsers.unshift('first');
   await login(base, 'other');
   assert.equal(users.get('legacy'), old);

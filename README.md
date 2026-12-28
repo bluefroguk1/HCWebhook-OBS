@@ -1,10 +1,9 @@
 # HC Webhook OBS
 
-Shows your health data in OBS: fitness rings, steps, heart rate and more. Your phone sends the data with the [HC Webhook](https://hcwebhook.com/) app (Health Connect on Android, HealthKit on iOS), and this self-hosted server turns it into **OBS Browser Source** overlays.
+Shows your fitness rings and steps in OBS. Your phone sends the data with the [HC Webhook](https://hcwebhook.com/) app (Health Connect on Android, HealthKit on iOS), and this self-hosted server turns it into two **OBS Browser Source** overlays: **Fitness Rings** and **Steps**.
 
-* Log in with Twitch, limited to the usernames you allow. Each person gets their own overlays, readings and webhook address.
-* Make as many overlays as you like, each with its own private URL.
-* Edit content, layout and colours with a live preview.
+* Log in with Twitch (optional), limited to the usernames you allow. Each person gets their own overlays, readings and webhook address.
+* Each overlay has its own private URL and a live preview.
 * One Docker container, no database.
 
 ## Host it on a Raspberry Pi
@@ -12,6 +11,8 @@ Shows your health data in OBS: fitness rings, steps, heart rate and more. Your p
 You need a 64-bit Raspberry Pi OS with [Docker](https://docs.docker.com/engine/install/), and an HTTPS address for the app. These steps use a Cloudflare Tunnel, which needs a domain on Cloudflare but no open ports on your router.
 
 ### 1. Create the Twitch app
+
+You can skip this step and add it later. **Without it there is no login: anyone who can open the site can see your health data and change your overlays.**
 
 1. In the [Twitch developer console](https://dev.twitch.tv/console/apps), register an application. Your account needs two-factor authentication.
 2. Set the OAuth Redirect URL to your address followed by `/auth/callback`, for example `https://health.example.com/auth/callback`.
@@ -37,6 +38,10 @@ nano .env
 docker compose --profile tunnel up -d
 ```
 
+### Turn on login later
+
+Create the Twitch app as above, fill in `PUBLIC_URL`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` and `ALLOWED_USERS` in `.env`, then run the `up` command again. Put your own username first: that account gets the existing overlays, readings and webhook address when it logs in. If the site was public, regenerate the webhook address and overlay URLs afterwards.
+
 ### Update
 
 ```bash
@@ -44,11 +49,13 @@ docker compose --profile tunnel pull
 docker compose --profile tunnel up -d
 ```
 
-### Upgrading from a version without accounts
+### Upgrading from an earlier version
 
-Twitch login replaces `STUDIO_PASSWORD`, and the app won't start until the new settings are filled in. In the same folder as before, download the new `docker-compose.yml` and add the settings from `.env.example` to your `.env`.
+There are now two overlays per person. The first rings overlay and the first steps overlay you made keep their URLs, colours and labels, and show only rings or steps. Other overlays stop working. Your old settings are saved as `config.json.old` in the volume. Refresh the Browser sources in OBS after updating.
 
-Existing overlay URLs and the webhook address keep working. The first name in `ALLOWED_USERS` gets the old overlays and readings when they log in, so put your own name first. If you chose a short `HOOK_TOKEN`, regenerate the address in Settings.
+`STUDIO_PASSWORD` no longer works, and the app won't start while it is set. Set up Twitch login instead, or remove it to run without a login. In the same folder as before, download the new `docker-compose.yml` and add the settings you need from `.env.example` to your `.env`.
+
+The webhook address keeps working. If you chose a short `HOOK_TOKEN`, regenerate the address in Settings.
 
 ### Troubleshooting
 
@@ -82,23 +89,20 @@ One JSON object per sync, in these documented shapes:
   "timestamp": "2026-04-15T23:59:59Z",
   "platform": "ios",
   "steps":       [{ "count": 9842, "start_time": "...", "end_time": "..." }],
-  "heart_rate":  [{ "bpm": 62, "time": "..." }],
   "active_calories": [{ "kcal": 487, "start_time": "...", "end_time": "..." }],
-  "distance":    [{ "meters": 7340, "start_time": "...", "end_time": "..." }],
   "exercise_sessions": [{ "type": "RUNNING", "start_time": "...", "end_time": "...", "duration_seconds": 3600, "distance_meters": 8200, "active_calories_kcal": 620 }]
 }
 ```
 
-The app doesn't document its other types (HRV, weight, SpO2 and so on), so the server looks for a numeric field to use as the value. If something is missing, open an issue with what **Show last raw payload** shows in Settings, leaving out anything private.
+Only rings, steps, active calories and workouts are shown. If something is missing, open an issue with what **Show last raw payload** shows in Settings, leaving out anything private.
 
 ### How totals are worked out
 
 * Only readings from today (in `TZ`) count towards "today" figures.
-* **iOS** sends the steps, distance, calories and flights added since its last sync, so these are added to the day's total. A sync covering several days is a full re-sync and replaces the totals.
+* **iOS** sends the steps and calories added since its last sync, so these are added to the day's total. A sync covering several days is a full re-sync and replaces the totals.
 * **Android** readings replace earlier ones for the same period. If periods overlap, the newest wins.
 * An identical delivery sent twice counts once.
-* **Rings** use the Apple Watch's own totals and goals. To set your own goals, untick **Use goals from Apple Watch**. Without Watch data, Move uses active calories, Exercise uses workout time and Stand counts hours with steps.
-* **Sleep** counts on the day you wake up. On iOS, time awake is left out.
+* **Rings** use the Apple Watch's own totals and goals. Without Watch data, Move uses active calories, Exercise uses workout time and Stand counts hours with steps, with goals of 500 kcal, 30 minutes and 12 hours.
 
 To correct today's total on iOS, open the web page while logged in and run this in the browser console, with the amount to add or subtract:
 
@@ -108,16 +112,18 @@ await fetch('/api/adjust', { method: 'POST', headers: { 'Content-Type': 'applica
 
 ## How often it updates
 
-Overlays refresh every 15 seconds, but new data only arrives when the phone syncs. Android syncs at an interval of 15 minutes or longer, or at fixed times each day. iOS syncs from a Shortcuts automation you set up. "Latest" values more than 60 minutes old are dimmed.
+Animations replay when a scene becomes active in OBS. **Replay Animations** also replays them, within 15 seconds in OBS.
+
+Overlays refresh every 15 seconds, but new data only arrives when the phone syncs. Android syncs at an interval of 15 minutes or longer, or at fixed times each day. iOS syncs from a Shortcuts automation you set up.
 
 ## Configuration
 
 | Name | Needed | What it does |
 | --- | --- | --- |
-| `PUBLIC_URL` | Yes | The address people open |
-| `TWITCH_CLIENT_ID` | Yes | From the Twitch developer console |
-| `TWITCH_CLIENT_SECRET` | Yes | From the Twitch developer console |
-| `ALLOWED_USERS` | Yes | Twitch usernames allowed to log in, separated by commas |
+| `PUBLIC_URL` | Login only | The address people open |
+| `TWITCH_CLIENT_ID` | Login only | From the Twitch developer console |
+| `TWITCH_CLIENT_SECRET` | Login only | From the Twitch developer console |
+| `ALLOWED_USERS` | Login only | Twitch usernames allowed to log in, separated by commas |
 | `TUNNEL_TOKEN` | Tunnel only | From the Cloudflare dashboard |
 | `TZ` | No | Decides when "today" starts, for everyone. Default: `Europe/London` |
 | `STUDIO_PORT` | No | Port on your home network. Default: `8091` |
@@ -148,7 +154,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 ```
 server.js         Twitch login, webhook receiver, readings store, today's totals, overlay endpoints
-public/           login page, editor (admin.js) and overlay (overlay.js, overlay.html)
+public/           login page, settings page (admin.js) and overlay (overlay.js, overlay.html)
 dev/send-sample.js  posts fake HC Webhook payloads
 test/             node --test suite
 ```

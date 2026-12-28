@@ -2,8 +2,9 @@
 // HC Webhook OBS: a small, dependency-free server that
 //  * receives the JSON that the HC Webhook phone app posts (Health Connect on Android, HealthKit on iOS),
 //  * keeps the readings it needs on disk,
-//  * lets you build several OBS browser-source overlays and serves them.
+//  * serves two OBS browser-source overlays: Fitness Rings and Steps.
 // People sign in with Twitch, and each account has its own overlays, readings and webhook address.
+// Without the Twitch settings there is no login, and everyone shares one set.
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -32,12 +33,13 @@ const config = {
   allowedUsers: env('ALLOWED_USERS').toLowerCase().split(',').map(n => n.trim()).filter(Boolean),   // anyone can have a Twitch account, so login alone keeps nobody out
   twitchUrl: 'https://id.twitch.tv',
 };
+const loginOn = () => !!(config.clientId || config.clientSecret || config.allowedUsers.length);
 const tzName = () => process.env.TZ || 'UTC';
 
 // ---------------------------------------------------------------- users
 // One folder per Twitch account: config.json holds the overlays and webhook secret, readings.json the health data.
 const USERS = path.join(DATA, 'users');
-const LEGACY = 'legacy';   // data from before accounts existed; it keeps working until the first allowed user signs in and takes it over
+const LEGACY = 'legacy';   // data saved without a login; it keeps working until the first allowed user signs in and takes it over
 const users = new Map();
 const save = user => writeJSON(path.join(user.dir, 'config.json'), user.cfg);
 
@@ -45,10 +47,13 @@ function openUser(id) {
   if (users.has(id)) return users.get(id);
   const dir = path.join(USERS, id);
   fs.mkdirSync(dir, { recursive: true });
-  const cfg = readJSON(path.join(dir, 'config.json'), {});
-  cfg.sources = cfg.sources || [];
-  const user = { dir, cfg, store: openStore(path.join(dir, 'readings.json')), statCache: new Map(), saveT: null };
-  if (!cfg.hook) { cfg.hook = rnd(16); save(user); }   // the secret in the webhook address
+  const cfg = readJSON(path.join(dir, 'config.json'), {}), old = cfg.sources || [];
+  const user = { dir, cfg, store: openStore(path.join(dir, 'readings.json')), statCache: new Map(), replays: new Map(), saveT: null };
+  const setUp = old.length === 2 && old[0].kind === 'rings' && old[1].kind === 'steps';
+  if (!setUp && old.length) writeJSON(path.join(dir, 'config.json.old'), cfg);   // from when people built their own overlays
+  if (!setUp) cfg.sources = twoOverlays(old);
+  if (!cfg.hook) cfg.hook = rnd(16);   // the secret in the webhook address
+  save(user);
   users.set(id, user);
   return user;
 }
@@ -64,8 +69,8 @@ function migrate() {
 }
 function claimLegacy(id) {
   const legacy = users.get(LEGACY), mine = users.get(id);
-  if (!legacy || (mine && (mine.cfg.sources.length || mine.store.last))) return;   // never replace real data
-  if (mine) { clearTimeout(mine.saveT); fs.rmSync(mine.dir, { recursive: true }); }
+  if (!legacy || (mine && mine.store.last)) return;   // never replace real data
+  if (mine) { clearTimeout(mine.saveT); fs.renameSync(mine.dir, path.join(DATA, id + '.old')); }
   const dir = path.join(USERS, id);
   fs.renameSync(legacy.dir, dir);
   legacy.dir = dir;
@@ -197,13 +202,8 @@ function ingest(user, payload, meta = {}) {
   return kinds;
 }
 
-// ---------------------------------------------------------------- what the app can send, in plain words
-const NAMES = { ring_move: 'Move ring', ring_exercise: 'Exercise ring', ring_stand: 'Stand ring', flights_climbed: 'Flights climbed', walking_heart_rate: 'Walking heart rate', steps: 'Steps', heart_rate: 'Heart rate', resting_heart_rate: 'Resting heart rate', heart_rate_variability: 'Heart-rate variability', active_calories: 'Active calories',
-  total_calories: 'Total calories', basal_metabolic_rate: 'Basal metabolic rate', distance: 'Distance', exercise_sessions: 'Workouts', exercise_minutes: 'Workout minutes', sleep: 'Sleep', weight: 'Weight', height: 'Height',
-  body_fat: 'Body fat', lean_body_mass: 'Lean body mass', bone_mass: 'Bone mass', blood_pressure: 'Blood pressure', blood_glucose: 'Blood glucose', oxygen_saturation: 'Blood oxygen',
-  body_temperature: 'Body temperature', skin_temperature: 'Skin temperature', respiratory_rate: 'Respiratory rate', hydration: 'Hydration', nutrition: 'Nutrition', vo2_max: 'VO2 max' };
+// ---------------------------------------------------------------- what the app can send
 const UNITS = { ring_move: 'kcal', ring_exercise: 'min', ring_stand: 'h', flights_climbed: '', steps: '', heart_rate: 'bpm', resting_heart_rate: 'bpm', active_calories: 'kcal', total_calories: 'kcal', distance: 'm', exercise_minutes: 'min', sleep: 'min', weight: 'kg', oxygen_saturation: '%', vo2_max: 'ml/kg/min' };
-const humanise = k => { const t = String(k).replace(/_/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
 
 // Kinds derived from others. Health Connect has no "exercise minutes" ring, so it is the time spent in logged workouts.
 const DERIVED = { exercise_minutes: { from: 'exercise_sessions', f: r => r.v / 60 } };
@@ -220,7 +220,6 @@ const recsOf = ({ store }, id) => {
   if (d) return Object.values((store.metrics[d.from] || { recs: {} }).recs).map(r => ({ ...r, v: d.f(r) }));
   return Object.values((store.metrics[id] || { recs: {} }).recs);
 };
-const catalog = user => [...available(user)].map(id => ({ id, label: NAMES[id] || humanise(id), unit: UNITS[id] ?? '' })).sort((a, b) => a.label.localeCompare(b.label));
 
 // ---------------------------------------------------------------- stats for one kind of data
 // Start of the current day in `tz`, correct on days the clocks change.
@@ -275,99 +274,50 @@ function metricStats(user, id) {
   return v;
 }
 
-// Data offered in the menu. `id` is the kind the phone app sends; an entry appears once the app has sent it.
-const LIB = [
-  { key: 'hr', group: 'Heart', label: 'Heart rate', desc: 'Latest reading, with a sparkline', id: 'heart_rate', agg: 'latest', unit: 'BPM', color: '#ff375f', spark: true },
-  { key: 'resting_hr', group: 'Heart', label: 'Resting heart rate', desc: 'Latest resting HR', id: 'resting_heart_rate', agg: 'latest', unit: 'BPM', color: '#ff9f0a' },
-  { key: 'hrv', group: 'Heart', label: 'Heart-rate variability', desc: 'Latest HRV', id: 'heart_rate_variability', agg: 'latest', unit: 'ms', color: '#bf5af2' },
-  { key: 'spo2', group: 'Heart', label: 'Blood oxygen', desc: 'Latest SpO2', id: 'oxygen_saturation', agg: 'latest', unit: '%', color: '#64d2ff' },
-  { key: 'resp', group: 'Heart', label: 'Respiratory rate', desc: 'Latest breaths per minute', id: 'respiratory_rate', agg: 'latest', unit: '/MIN', color: '#5ac8fa' },
-  { key: 'steps', group: 'Activity', label: 'Steps today', desc: 'Total steps since midnight', id: 'steps', agg: 'sum', unit: '', color: '#ffffff' },
-  { key: 'distance', group: 'Activity', label: 'Distance today', desc: 'Distance since midnight', id: 'distance', agg: 'sum', unit: 'KM', color: '#30d158', decimals: 2, convert: 'm_to_km' },
-  { key: 'move', group: 'Rings', label: 'Move (active calories)', desc: 'Move ring (or active calories)', ids: ['ring_move', 'active_calories'], agg: 'sum', unit: 'KCAL', color: '#fa114f' },
-  { key: 'flights', group: 'Activity', label: 'Flights climbed', desc: 'Floors climbed today', id: 'flights_climbed', agg: 'sum', unit: 'FLOORS', color: '#ffd60a' },
-  { key: 'calories', group: 'Activity', label: 'Total calories today', desc: 'Active plus resting calories', id: 'total_calories', agg: 'sum', unit: 'KCAL', color: '#ff9500' },
-  { key: 'exercise', group: 'Rings', label: 'Exercise minutes', desc: 'Exercise ring (or time in workouts)', ids: ['ring_exercise', 'exercise_minutes'], agg: 'sum', unit: 'MIN', color: '#a6ff00' },
-  { key: 'stand', group: 'Rings', label: 'Stand hours', desc: 'Stand ring hours (or hours with steps)', ids: ['ring_stand', 'steps'], agg: 'hours', unit: 'HRS', color: '#00d4ff' },
-  { key: 'workouts', group: 'Activity', label: 'Workouts today', desc: 'Number of logged workouts', id: 'exercise_sessions', agg: 'sum', unit: '', color: '#ff9500' },
-  { key: 'sleep', group: 'Body', label: 'Sleep', desc: 'Time asleep last night', id: 'sleep', agg: 'sum', unit: 'H', color: '#5e5ce6', decimals: 1, convert: 'min_to_h' },
-  { key: 'weight', group: 'Body', label: 'Weight', desc: 'Latest weight', id: 'weight', agg: 'latest', unit: 'KG', color: '#ffffff', decimals: 1 },
-  { key: 'vo2', group: 'Body', label: 'VO2 max', desc: 'Latest cardio fitness', id: 'vo2_max', agg: 'latest', unit: 'ML/KG/MIN', color: '#32ade6', decimals: 1 },
-];
-LIB.forEach(l => { if (!l.ids) l.ids = [l.id]; });
-const LIBK = Object.fromEntries(LIB.map(l => [l.key, l]));
-const firstAvailable = (user, l) => l.ids.find(i => available(user).has(i)) || null;
-const guessId = (user, key) => { const l = LIBK[key]; return l ? firstAvailable(user, l) || l.ids[l.ids.length - 1] : null; };
+// Where each number on an overlay comes from: the first kind the phone has sent, else the last one listed.
+const SOURCES = { move: ['ring_move', 'active_calories'], exercise: ['ring_exercise', 'exercise_minutes'], stand: ['ring_stand', 'steps'], steps: ['steps'] };
+const sourceOf = (user, key) => { const ids = SOURCES[key], have = available(user); return ids.find(i => have.has(i)) || ids[ids.length - 1]; };
 
-// ---------------------------------------------------------------- overlay templates
-const uid = () => rnd(4);
-const ring = (key, label, color, goal, unit, guess) => ({ key, label, color, goal, unit, guess, metric: '', agg: 'sum', convert: 'auto', enabled: true });
-const T = {
-  rings: () => ({
-    id: uid(), type: 'rings', enabled: true, display: 'rings', size: 170, thickness: 15,
-    caption: { enabled: true, cycleSec: 4, showGoal: true }, celebrate: true, autoGoal: true,
-    rings: [ring('move', 'Move', '#fa114f', 500, 'KCAL', 'move'), ring('exercise', 'Exercise', '#a6ff00', 30, 'MIN', 'exercise'), { ...ring('stand', 'Stand', '#00d4ff', 12, 'HRS', 'stand'), agg: 'hours' }],
-  }),
-  metric: o => ({
-    id: uid(), type: 'metric', enabled: true, label: 'Metric', metric: '', guess: '', agg: 'latest', unit: '', decimals: 0,
-    color: '#ffffff', showLabel: true, showUpdated: true, spark: false, countUp: true, thousands: true, size: 'md', convert: 'auto', ...o,
-  }),
+// ---------------------------------------------------------------- overlays
+const MODULES = {
+  rings: () => ({ type: 'rings', size: 170, thickness: 15, caption: { enabled: true, cycleSec: 4 }, rings: [
+    { key: 'move', label: 'Move', color: '#fa114f', goal: 500, unit: 'KCAL', agg: 'sum' },
+    { key: 'exercise', label: 'Exercise', color: '#a6ff00', goal: 30, unit: 'MIN', agg: 'sum' },
+    { key: 'stand', label: 'Stand', color: '#00d4ff', goal: 12, unit: 'HRS', agg: 'hours' }] }),   // goals are used when the phone sends none
+  steps: () => ({ type: 'metric', key: 'steps', label: 'Steps today', agg: 'sum', color: '#ffffff', size: 'md', showLabel: true, showUpdated: true, countUp: true, thousands: true }),
 };
-const libModule = key => { const l = LIBK[key]; return T.metric({ label: l.label.replace(/ \(.*\)$/, ''), guess: key, agg: l.agg, unit: l.unit, color: l.color, spark: !!l.spark, decimals: l.decimals || 0, convert: l.convert || 'auto' }); };
-const EXTRAS = [
-  { key: 'sync', group: 'Status', label: 'Last sync', desc: 'How long ago the phone last sent data',
-    module: () => ({ id: uid(), type: 'status', enabled: true, kind: 'sync', label: 'Last sync', showDot: true, warnMin: 60, badMin: 1440 }) },
-];
-const PRESETS = {
-  fitness: { name: 'Fitness rings', modules: () => [T.rings()] },
-  steps: { name: 'Steps', modules: () => [libModule('steps')] },
-  heartrate: { name: 'Heart rate', modules: () => [libModule('hr')] },
-  full: { name: 'Rings + heart rate + steps', modules: () => [T.rings(), libModule('hr'), libModule('steps')] },
-  blank: { name: 'Blank', modules: () => [] },
-};
-const newSource = preset => {
-  const p = PRESETS[preset] || PRESETS.fitness;
-  return {
-    id: uid(), token: rnd(10), name: p.name, createdAt: Date.now(),
-    style: { theme: 'card', bg: '#000000', bgOpacity: 0.72, radius: 22, padding: 16, margin: 30, gap: 22, scale: 1, font: 'rounded', text: '#ffffff', direction: 'row', stackMetrics: true },
-    behavior: { refreshSec: 15, staleMin: 60, introSweep: true, introSpeed: 1, celebrate: true, celebrateText: 'Rings closed!', replayOnActive: true, demo: false, numberFlow: true, numberMs: 900, numberContinuous: false },
-    modules: p.modules(),
-  };
-};
+const newOverlay = kind => ({
+  kind, id: rnd(4), token: rnd(10), name: kind === 'rings' ? 'Fitness Rings' : 'Steps',
+  style: { bg: '#000000', bgOpacity: 0.72, radius: 22, padding: 16, margin: 30, scale: 1, font: 'rounded', text: '#ffffff' },
+  behavior: { refreshSec: 15, introSweep: true, introSpeed: 1, celebrate: true, celebrateText: 'Rings closed!', numberFlow: true, numberMs: 900, numberContinuous: false },
+  modules: [MODULES[kind]()],
+});
+const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
 
-// ---------------------------------------------------------------- demo data
-function demoData(src) {
-  const t = Date.now(), metrics = {}, resolved = {};
-  const demoFor = (id, guess) => {
-    const base = { hr: 72, steps: 6400, move: 610, exercise: 21, stand: 9 }[guess] ?? 50;
-    const wob = guess === 'hr' ? Math.round(Math.sin(t / 4000) * 6) : 0;
-    const val = base + wob;
-    metrics[id] = { n: 24, unit: '', hours: val, latest: { value: val, t: new Date(t - 3 * 60000).toISOString() }, sum: val, avg: val, min: val * 0.6, max: val * 1.2,
-      spark: Array.from({ length: 30 }, (_, i) => Math.round(base * (0.85 + 0.2 * Math.sin(i / 3 + (guess === 'hr' ? t / 9000 : 0))))) };
+// Everyone has exactly two overlays. Ones built in earlier versions keep their URL and look where they match.
+function twoOverlays(old) {
+  const isRings = m => m.type === 'rings', isSteps = m => m.type === 'metric' && (m.metric || m.guess) === 'steps';
+  const find = (is, not = () => false) => { const all = old.filter(o => o.modules.some(is) && !o.modules.some(not)); return all.find(o => o.modules.length === 1) || all[0]; };
+  const adopt = (kind, from, is) => {
+    const o = newOverlay(kind); if (!from) return o;
+    const m = o.modules[0], was = from.modules.find(is);
+    Object.assign(o, pick(from, ['id', 'token'])); Object.assign(o.style, pick(from.style || {}, Object.keys(o.style))); Object.assign(o.behavior, pick(from.behavior || {}, Object.keys(o.behavior)));
+    if (kind === 'steps') Object.assign(m, pick(was, ['label', 'color', 'size', 'showLabel', 'showUpdated', 'countUp', 'thousands']));
+    else {
+      Object.assign(m.caption, pick(was.caption || {}, ['enabled']));
+      for (const r of m.rings) Object.assign(r, pick((was.rings || []).find(x => x.key === r.key) || {}, ['label', 'color', 'goal']));
+    }
+    return o;
   };
-  for (const m of src.modules) {
-    const items = m.type === 'rings' ? m.rings : m.type === 'metric' ? [m] : [];
-    for (const r of items) { const id = r.metric || ('demo.' + (r.guess || r.key || 'x')); resolved[r.guess] = id; demoFor(id, r.guess || r.key); }
-  }
-  const extras = { sync: { t: new Date(t - 7 * 60000).toISOString(), status: 'completed' } };
-  return { ok: true, demo: true, now: t, metrics, resolved, extras };
+  return [adopt('rings', find(isRings), isRings), adopt('steps', find(isSteps, isRings), isSteps)];
 }
 
-function overlayData(user, src, forceDemo) {
-  const { store } = user;
-  if (forceDemo) return demoData(src);   // sample data only when explicitly requested (preview switch)
-  if (!store.last) return { ok: false, error: 'waiting' };   // nothing has arrived from the phone yet
-  const resolved = {}, wanted = new Set();
-  for (const m of src.modules) for (const r of (m.type === 'rings' ? m.rings : m.type === 'metric' ? [m] : [])) {
-    if (m.enabled === false || r.enabled === false) continue;
-    const id = r.metric || guessId(user, r.guess || r.key);
-    if (r.guess) resolved[r.guess] = id;
-    if (id) wanted.add(id);
-  }
-  const metrics = {};
-  for (const id of wanted) metrics[id] = metricStats(user, id);
-  const extras = { sync: { t: new Date(store.last.t).toISOString(), status: '' } };
-  return { ok: true, now: Date.now(), metrics, resolved, extras };
+const numbersOf = src => src.modules[0].rings || src.modules;
+const DEMO = { steps: 6400, move: 610, exercise: 21, stand: 9 };
+function overlayData(user, src, demo) {
+  if (!demo && !user.store.last) return { ok: false, error: 'waiting' };   // nothing has arrived from the phone yet
+  const stat = key => demo ? { sum: DEMO[key], hours: DEMO[key], latest: { value: DEMO[key], t: new Date(Date.now() - 3 * 60000).toISOString() } } : metricStats(user, sourceOf(user, key));
+  return { ok: true, replay: user.replays.get(src.id) || 0, metrics: Object.fromEntries(numbersOf(src).map(r => [r.key, stat(r.key)])) };
 }
 
 // ---------------------------------------------------------------- http helpers
@@ -383,10 +333,8 @@ function serveFile(res, file) {
 }
 const publicSource = s => ({ id: s.id, token: s.token, name: s.name, style: s.style, behavior: s.behavior, modules: s.modules });
 const isObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
-const MODULE_TYPES = ['rings', 'metric', 'text', 'status'];
-const validOverlay = b => isObj(b)
-  && (b.style === undefined || isObj(b.style)) && (b.behavior === undefined || isObj(b.behavior))
-  && (b.modules === undefined || (Array.isArray(b.modules) && b.modules.every(m => isObj(m) && MODULE_TYPES.includes(m.type) && (m.type !== 'rings' || Array.isArray(m.rings)))));
+const validOverlay = b => isObj(b) && [b.style, b.behavior].every(x => x === undefined || isObj(x))
+  && (b.modules === undefined || (Array.isArray(b.modules) && b.modules.length === 1 && isObj(b.modules[0]) && (b.modules[0].caption === undefined || isObj(b.modules[0].caption))));
 const clean = (o, depth = 0) => { // strip prototype-pollution keys from client JSON
   if (depth > 8) return undefined;
   if (Array.isArray(o)) return o.slice(0, 200).map(x => clean(x, depth + 1));
@@ -402,7 +350,7 @@ function connectionStatus(user) {
   return {
     connected: !!l, url: l ? `Last data ${agoText(l.t)}${l.platform ? ' (' + l.platform + ')' : ''}` : '',
     reason: l ? '' : 'No data yet. Copy your webhook address from Settings into the HC Webhook app, then run a sync.',
-    metrics: available(user).size, extras: { sync: !!l }, last: l, recent: user.store.log.slice(0, 5),
+    recent: user.store.log.slice(0, 5),
   };
 }
 
@@ -441,13 +389,14 @@ const server = http.createServer(async (req, res) => {
     let m = p.match(/^\/o\/([a-f0-9]{20})(?:\/(config|data))?$/);
     if (m) {
       let src; const user = [...users.values()].find(x => (src = x.cfg.sources.find(s => s.token === m[1])));
-      if (!src) return send(res, 404, 'Unknown source');
+      if (!src) return send(res, 404, '');   // blank, because an error message would show up on stream
       if (!m[2]) return serveFile(res, 'overlay.html');
       if (m[2] === 'config') return send(res, 200, publicSource(src));
       return send(res, 200, overlayData(user, src, u.searchParams.get('demo') === '1'));
     }
 
     // ---- signing in
+    if (p.startsWith('/auth/') && !loginOn()) return redirect(res, '/');
     if (p === '/auth/login' && req.method === 'GET') {
       const state = rnd(16);
       const query = new URLSearchParams({ client_id: config.clientId, redirect_uri: config.publicUrl + '/auth/callback', response_type: 'code', scope: 'openid', state,
@@ -470,11 +419,11 @@ const server = http.createServer(async (req, res) => {
 
     // ---- admin api
     if (p.startsWith('/api/')) {
-      const session = getSession(req);
+      const session = loginOn() ? getSession(req) : { login: null };
       if (!session) return send(res, 401, { error: 'Log in again to continue.' });
       if (req.method !== 'GET' && !(req.headers['content-type'] || '').includes('application/json')) return send(res, 415, { error: 'JSON only' });
-      const user = openUser(userIdOf(session.userId)), { cfg, store } = user;
-      if (p === '/api/logout' && req.method === 'POST') {
+      const user = openUser(session.login ? userIdOf(session.userId) : LEGACY), { cfg, store } = user;
+      if (p === '/api/logout' && session.key && req.method === 'POST') {
         delete sessions[session.key]; saveSessions();
         return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('session=', '/', 0) });
       }
@@ -482,11 +431,7 @@ const server = http.createServer(async (req, res) => {
 
       if (p === '/api/state') return send(res, 200, {
         sources: cfg.sources,
-        presets: Object.fromEntries(Object.entries(PRESETS).map(([k, v]) => [k, v.name])),
-        templates: { rings: T.rings(), metric: T.metric({}) },
         login: session.login, hook: { path: '/hook/' + cfg.hook },
-        extras: EXTRAS.map(e => ({ key: e.key, group: e.group, label: e.label, desc: e.desc, module: e.module() })),
-        lib: LIB.map(l => ({ key: l.key, group: l.group, label: l.label, desc: l.desc, module: libModule(l.key) })),
       });
       if (p === '/api/test' && req.method === 'POST') return send(res, 200, connectionStatus(user));
       if (p === '/api/stats') return send(res, 200, { now: Date.now(), tz: tzName(), rings: store.rings, stats: Object.fromEntries([...available(user)].map(id => { const v = metricStats(user, id); return [id, { today: v.sum, n: v.n, hours: v.hours, latest: v.latest, goal: v.goal, avg24h: v.avg, min24h: v.min, max24h: v.max }]; })) });
@@ -505,22 +450,17 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true, total: rec.v });
       }
       if (p === '/api/payloads') return send(res, 200, { payloads: store.raw });
-      if (p === '/api/metrics') return send(res, 200, { metrics: catalog(user), guesses: Object.fromEntries(LIB.map(l => [l.key, firstAvailable(user, l)])) });
-      if (p === '/api/sources' && req.method === 'POST') {
-        const b = await body(req); const s = newSource(b.preset); if (b.name) s.name = String(b.name).slice(0, 80);
-        cfg.sources.push(s); save(user); return send(res, 200, s);
-      }
-      m = p.match(/^\/api\/sources\/([a-f0-9]{8})(?:\/(duplicate|regenerate))?$/);
+      m = p.match(/^\/api\/sources\/([a-f0-9]{8})(\/regenerate|\/replay)?$/);
       if (m) {
-        const i = cfg.sources.findIndex(s => s.id === m[1]); if (i < 0) return send(res, 404, { error: 'Not found' });
-        const s = cfg.sources[i];
-        if (req.method === 'DELETE') { cfg.sources.splice(i, 1); save(user); return send(res, 200, { ok: true }); }
-        if (m[2] === 'duplicate' && req.method === 'POST') { const c = structuredClone(s); c.id = uid(); c.token = rnd(10); c.name += ' copy'; c.createdAt = Date.now(); cfg.sources.push(c); save(user); return send(res, 200, c); }
-        if (m[2] === 'regenerate' && req.method === 'POST') { s.token = rnd(10); save(user); return send(res, 200, s); }
-        if (req.method === 'PUT') {
+        const s = cfg.sources.find(x => x.id === m[1]); if (!s) return send(res, 404, { error: 'Not found' });
+        if (m[2] === '/replay' && req.method === 'POST') { user.replays.set(s.id, Date.now()); return send(res, 200, { ok: true }); }   // OBS picks it up on its next refresh
+        if (m[2] === '/regenerate' && req.method === 'POST') { s.token = rnd(10); save(user); return send(res, 200, s); }
+        if (!m[2] && req.method === 'PUT') {
           const b = clean(await body(req));
           if (!validOverlay(b)) return send(res, 400, { error: 'Invalid overlay' });
-          cfg.sources[i] = { ...s, name: String(b.name || s.name).slice(0, 80), style: { ...s.style, ...b.style }, behavior: { ...s.behavior, ...b.behavior }, modules: Array.isArray(b.modules) ? b.modules : s.modules };
+          const was = s.modules[0], now = b.modules ? b.modules[0] : {};
+          Object.assign(s.style, b.style); Object.assign(s.behavior, b.behavior);
+          s.modules = [{ ...was, ...now, ...pick(was, ['type', 'key', 'agg', 'rings']) }];   // what an overlay shows is fixed, only its look can change
           save(user); return send(res, 200, { ok: true });
         }
       }
@@ -528,6 +468,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ---- static admin UI
+    if (p === '/' && !loginOn()) return serveFile(res, 'index.html');
     if (p === '/') {
       const x = getSession(req);
       if (!x) return serveFile(res, 'login.html');
@@ -544,13 +485,16 @@ const server = http.createServer(async (req, res) => {
   }
 });
 if (require.main === module) {
+  // Login is all or nothing, so a forgotten setting can't leave the site open.
   const missing = Object.entries({ PUBLIC_URL: config.publicUrl, TWITCH_CLIENT_ID: config.clientId, TWITCH_CLIENT_SECRET: config.clientSecret, ALLOWED_USERS: config.allowedUsers.length }).filter(([, v]) => !v).map(([k]) => k);
-  if (missing.length) { console.error(`Missing or invalid settings: ${missing.join(', ')}. See README.md.`); process.exit(1); }
+  if (loginOn() && missing.length) { console.error(`Missing or invalid settings: ${missing.join(', ')}. See README.md.`); process.exit(1); }
+  if (!loginOn() && env('STUDIO_PASSWORD')) { console.error('STUDIO_PASSWORD no longer works. Set up Twitch login, or remove it to run without a login. See README.md.'); process.exit(1); }
   migrate();
   if (fs.existsSync(USERS)) for (const d of fs.readdirSync(USERS, { withFileTypes: true })) if (d.isDirectory()) openUser(d.name);
-  if (users.has(LEGACY)) console.log(`Overlays from before accounts existed will move to ${config.allowedUsers[0]} when they log in.`);
-  server.listen(PORT, () => console.log(`HC Webhook OBS listening on :${PORT}. Open ${config.publicUrl}`));
+  if (!loginOn()) { openUser(LEGACY); console.log('Login is off: anyone who can open this site can see and change everything. See README.md to turn it on.'); }
+  else if (users.has(LEGACY)) console.log(`Overlays saved without a login will move to ${config.allowedUsers[0]} when they log in.`);
+  server.listen(PORT, () => console.log(`HC Webhook OBS listening on :${PORT}. Open ${config.publicUrl || 'http://localhost:' + PORT}`));
   // As PID 1 in a container node ignores these signals unless handled. A pending save still runs before the process exits.
   for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => server.close());
 }
-module.exports = { startOfDay, totalOf, clean, validOverlay, metricStats, ingest, readItem, server, config, users, openUser, userIdOf };
+module.exports = { startOfDay, totalOf, clean, validOverlay, metricStats, overlayData, ingest, readItem, server, config, users, openUser, userIdOf };

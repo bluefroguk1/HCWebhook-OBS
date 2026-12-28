@@ -6,10 +6,12 @@ services:
     container_name: hcwebhook-obs
     restart: unless-stopped
     environment:
-      PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL in .env}
-      TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:?Set TWITCH_CLIENT_ID in .env}
-      TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:?Set TWITCH_CLIENT_SECRET in .env}
-      ALLOWED_USERS: ${ALLOWED_USERS:?Set ALLOWED_USERS in .env}
+      # Twitch login. Leave the Twitch settings empty to run without a login.
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
+      TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
+      ALLOWED_USERS: ${ALLOWED_USERS:-}
+      STUDIO_PASSWORD: ${STUDIO_PASSWORD:-}   # no longer works; passed on so the app can warn instead of starting without a login
       TZ: ${TZ:-Europe/London}                # decides when "today" starts
       HOOK_TOKEN: ${HOOK_TOKEN:-}             # only read when upgrading from a version without accounts
     volumes:
