@@ -96,7 +96,7 @@
     regen: async () => { if (confirm('Regenerate the URL? The current one stops working until you paste the new one into OBS.')) { const s = cur(); s.token = (await api(`/sources/${s.id}/regenerate`, 'POST')).token; render(); } },
     replay: async () => { postPreview({ t: 'replay' }); await api(`/sources/${cur().id}/replay`, 'POST'); },
     copyhook: el => copy(el, $('hookurl')),
-    newhook: async () => { if (confirm('Regenerate the address? Your phone stops sending data until you paste the new one into the app.')) { S.st.hook = await api('/hook', 'POST'); showHook(); } },
+    newhook: async () => { if (confirm('Regenerate the address? You will need to update the Health Webhook app with the new URL once it is generated.')) { S.st.hook = await api('/hook', 'POST'); showHook(); } },
     clearreadings: async () => { if (confirm('Delete all stored readings? You can’t undo this.')) { await api('/clear', 'POST'); await refreshStatus(); } },
     logout: async () => { await api('/logout', 'POST'); location.href = '/'; },
   };
