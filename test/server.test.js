@@ -101,6 +101,7 @@ test('the webhook checks its token, accepts three ways of sending it, and reject
   reset();
   await new Promise(r => server.listen(0, r));
   const base = 'http://127.0.0.1:' + server.address().port, tok = hookToken();
+  assert.match(tok, /^[a-km-np-z2-9]{8}$/);
   const body = JSON.stringify({ timestamp: iso(Date.now()), steps: [{ count: 42, start_time: iso(Date.now() - 60000), end_time: iso(Date.now()) }] });
   const post = (url, headers = {}, b = body) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: b });
   assert.equal((await post('/hook')).status, 401);
@@ -226,6 +227,8 @@ test('labels survive a character split across chunks, and a link only changes on
   assert.equal(s.modules[0].key, 'steps'); assert.equal(s.modules[0].type, 'metric');   // what an overlay shows cannot be changed
   assert.equal((await fetch(`${base}/api/sources/${s.id}/regenerate`, { headers })).status, 404);
   assert.notEqual((await (await fetch(`${base}/api/sources/${s.id}/regenerate`, { method: 'POST', headers, body: '{}' })).json()).token, token);
+  assert.match(s.token, /^[a-km-np-z2-9]{8}$/);
+  assert.equal((await (await fetch(`${base}/o/${s.token}/data`)).json()).ok, true);
   await new Promise(r => server.close(r));
 });
 

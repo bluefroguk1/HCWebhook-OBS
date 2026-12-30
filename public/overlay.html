@@ -10,7 +10,7 @@
   #root { display: inline-flex; align-items: center; box-sizing: border-box; padding: 16px; border-radius: 22px; color: #fff; font-family: "SF Pro Rounded", "Nunito", "Segoe UI", system-ui, sans-serif; }
   .ringcol { display: flex; flex-direction: column; align-items: center; gap: 4px; }
   .ringcol svg { display: block; overflow: visible; }
-  .track { fill: none; }
+  .track { fill: none; filter: brightness(.3); }   /* dark, not see-through: Transparency is for the card only */
   .arc { fill: none; stroke-linecap: round; }
   .ringcol svg.celebrate { animation: pulse 1s ease-in-out 2; }
   @keyframes pulse { 0%,100% { transform: scale(1); filter: none; } 40% { transform: scale(1.09); filter: drop-shadow(0 0 12px rgba(255,255,255,.55)); } }

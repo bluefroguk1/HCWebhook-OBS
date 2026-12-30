@@ -68,7 +68,7 @@
     const items = m.rings.map((r, i) => {
       const rad = sz / 2 - T / 2 - 2 - i * (T + 3);
       const C = 2 * Math.PI * rad, base = { cx: sz / 2, cy: sz / 2, r: rad, transform: `rotate(-90 ${sz / 2} ${sz / 2})`, 'stroke-width': T };
-      S('circle', { ...base, class: 'track', stroke: r.color, 'stroke-opacity': .25 }, svg);
+      S('circle', { ...base, class: 'track', stroke: r.color }, svg);
       const mk = () => S('circle', { ...base, class: 'arc', stroke: r.color, 'stroke-dasharray': C, 'stroke-dashoffset': C }, svg);
       const lap1 = mk(), lap2 = mk();   // lap 2 is the darker overlap drawn over lap 1 once a goal is passed
       lap2.style.filter = 'brightness(.7) drop-shadow(0 0 2px rgba(0,0,0,.55))';

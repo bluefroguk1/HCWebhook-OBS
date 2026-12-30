@@ -16,6 +16,8 @@ const PUB = path.join(__dirname, 'public');
 fs.mkdirSync(DATA, { recursive: true });
 
 const rnd = n => crypto.randomBytes(n).toString('hex');
+// The key in an overlay URL or webhook address: 8 characters, leaving out the look-alikes 0/o and 1/l.
+const shortKey = () => Array.from(crypto.randomBytes(8), b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
 const readJSON = (f, d) => {
   try { return JSON.parse(fs.readFileSync(f, 'utf8')); }
   catch (e) {   // keep an unreadable file instead of letting the next save overwrite it with defaults
@@ -52,7 +54,7 @@ function openUser(id) {
   const setUp = old.length === 2 && old[0].kind === 'rings' && old[1].kind === 'steps';
   if (!setUp && old.length) writeJSON(path.join(dir, 'config.json.old'), cfg);   // from when people built their own overlays
   if (!setUp) cfg.sources = twoOverlays(old);
-  if (!cfg.hook) cfg.hook = rnd(16);   // the secret in the webhook address
+  if (!cfg.hook) cfg.hook = shortKey();   // the secret in the webhook address
   save(user);
   users.set(id, user);
   return user;
@@ -232,7 +234,7 @@ const MODULES = {
   steps: () => ({ type: 'metric', key: 'steps', label: 'Steps today', agg: 'sum', color: '#ffffff', size: 'md', showLabel: true, showUpdated: true, countUp: true, thousands: true }),
 };
 const newOverlay = kind => ({
-  kind, id: rnd(4), token: rnd(10), name: kind === 'rings' ? 'Fitness Rings' : 'Steps',
+  kind, id: rnd(4), token: shortKey(), name: kind === 'rings' ? 'Fitness Rings' : 'Steps',
   style: { bg: '#000000', bgOpacity: 0.72 },
   behavior: { celebrate: true },
   modules: [MODULES[kind]()],
@@ -310,7 +312,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ---- public overlay routes (token = capability URL, read-only)
-    let m = p.match(/^\/o\/([a-f0-9]{20})(\/data)?$/);
+    let m = p.match(/^\/o\/([a-z2-9]{8}|[a-f0-9]{20})(\/data)?$/);   // 20 characters: URLs made by earlier versions
     if (m) {
       let src; const user = [...users.values()].find(x => (src = x.cfg.sources.find(s => s.token === m[1])));
       if (!src) return send(res, 404, '');   // blank, because an error message would show up on stream
@@ -350,7 +352,7 @@ const server = http.createServer(async (req, res) => {
         delete sessions[session.key]; saveSessions();
         return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('session=', '/', 0) });
       }
-      if (p === '/api/hook' && req.method === 'POST') { cfg.hook = rnd(16); save(user); return send(res, 200, { path: '/hook/' + cfg.hook }); }
+      if (p === '/api/hook' && req.method === 'POST') { cfg.hook = shortKey(); save(user); return send(res, 200, { path: '/hook/' + cfg.hook }); }
 
       if (p === '/api/state') return send(res, 200, {
         sources: cfg.sources,
@@ -373,7 +375,7 @@ const server = http.createServer(async (req, res) => {
       if (m) {
         const s = cfg.sources.find(x => x.id === m[1]); if (!s) return send(res, 404, { error: 'Not found' });
         if (m[2] === '/replay' && req.method === 'POST') { user.replays.set(s.id, Date.now()); return send(res, 200, { ok: true }); }   // OBS picks it up on its next refresh
-        if (m[2] === '/regenerate' && req.method === 'POST') { s.token = rnd(10); save(user); return send(res, 200, s); }
+        if (m[2] === '/regenerate' && req.method === 'POST') { s.token = shortKey(); save(user); return send(res, 200, s); }
         if (!m[2] && req.method === 'PUT') {
           copyLook(s, await body(req));
           save(user); return send(res, 200, { ok: true });
